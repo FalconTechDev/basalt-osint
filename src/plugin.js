@@ -4,6 +4,7 @@ class OsintPlugin extends Plugin {
 		const saved = (await this.loadData()) || {};
 		this.data = { keys: Object.assign({}, saved.keys), last: saved.last || null };
 		this.registerView(VIEW, (leaf) => new OsintView(leaf, this));
+		registerApi(this);
 		this.addRibbonIcon('lucide-radar', 'OSINT', () => this.open());
 		this.addCommand({ id: 'open', name: 'Открыть', callback: () => this.open() });
 		this.addCommand({ id: 'selection', name: 'Проверить выделенный текст', editorCallback: (editor) => this.check(editor.getSelection()) });
@@ -38,4 +39,4 @@ class OsintPlugin extends Plugin {
 }
 
 module.exports = OsintPlugin;
-module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink };
+module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, chosenChecks, checkList };

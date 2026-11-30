@@ -134,3 +134,14 @@ test('every check has its own title inside a kind of search', () => {
     assert.equal(new Set(all.map((c) => c.title)).size, all.length, kind);
   }
 });
+
+test('scripts follow the same rules as the tab', () => {
+  const ids = (ask) => core.chosenChecks('domain', 'shop.test', ask).map((c) => c.id);
+  assert.ok(!ids({}).some((i) => ['answer', 'paths', 'keys'].includes(i)));
+  assert.ok(ids({ visit: true }).includes('answer') && !ids({ visit: true }).includes('paths'));
+  assert.throws(() => ids({ audit: true }), /permission/);
+  assert.throws(() => ids({ audit: true, permission: 'other.test' }), /permission/);
+  assert.ok(ids({ audit: true, permission: 'shop.test' }).includes('paths'));
+  assert.throws(() => ids({ only: ['paths'] }), /нет такого раздела/);
+  assert.deepEqual(ids({ only: ['dns'] }), ['dns']);
+});
