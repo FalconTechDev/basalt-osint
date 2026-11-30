@@ -224,3 +224,22 @@ test('every wallet network has its checks', () => {
     assert.equal(new Set(list.map((c) => c.id)).size, list.length);
   }
 });
+
+test('who owns a gift: only what the page itself gives', () => {
+  const of = (text, link) => core.ownerOf([['Подарок', 'x'], ['Владелец', text, link]]);
+  assert.deepEqual(of('Some Person'), { kind: 'shown', shown: 'Some Person' });
+  assert.equal(of('somename.t.me').kind, 'tonname'); assert.equal(of('somename.t.me').user, 'somename');
+  assert.equal(of('UQ' + 'A'.repeat(46)).kind, 'wallet');
+  assert.deepEqual([of('Name', 'https://t.me/somebody').kind, of('Name', 'https://t.me/somebody').user], ['account', 'somebody']);
+  // a link to the gift itself or to somewhere else is not an account
+  assert.equal(of('Name', 'https://t.me/nft/Gift-1').kind, 'shown');
+  assert.equal(core.ownerOf([['Модель', 'Red']]), null);
+  assert.deepEqual(core.walletNames([{ collection: { name: 'Telegram Usernames' }, metadata: { name: '@coolname' } }, { collection: { name: 'Art' }, metadata: { name: '@notaname' } }, { collection: { name: 'Telegram Usernames' }, metadata: { name: 'bad name!' } }]), ['coolname']);
+  assert.equal(core.telegramPage('<meta property="og:title" content="Telegram: Contact @x">'), null);
+});
+
+test('a plain row carries no jump target of its own', () => {
+  // rows are lists, and lists have methods such as "find": a target must never be read from such a name
+  const [r] = core.phoneRows('+79000000000');
+  assert.equal(r.seek, undefined);
+});

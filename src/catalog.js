@@ -64,7 +64,8 @@ const CHECKS = {
 		check('tx', 'Операция', 'blockstream.info, eth.blockscout.com, tonapi.io, tronscan', (v) => txRows(v)),
 	],
 	gift: [
-		check('gift', 'Подарок Telegram', 'открытая страница t.me', (v) => giftRows(v)),
+		check('gift', 'Подарок Telegram', 'открытая страница t.me', (v, ctx) => giftRows(ctx, v)),
+		check('giftowner', 'Аккаунты владельца', 't.me и tonapi.io, только открытые данные', (v, ctx) => giftOwnerRows(ctx, v)),
 		check('giftlinks', 'Ещё о подарке', 'открывается в браузере по нажатию', async (v) => giftLinkRows(v)),
 	],
 	text: [],

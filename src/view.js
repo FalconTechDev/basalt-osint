@@ -43,6 +43,7 @@ function link(parent, text, url, cls) {
 function pivotOf(text, subject) {
 	const s = String(text).trim().replace(/\.$/, ''), f = detect(s);
 	if (f.type === 'gift') return f.value !== subject ? 't.me/nft/' + f.value : '';
+	if (f.type === 'user' && s[0] === '@') return f.value !== subject ? s : '';
 	return ['domain', 'ip', 'email', 'crypto', 'tx'].includes(f.type) && f.value !== subject && !(f.type === 'ip' && isLocalIp(f.value)) ? f.value : '';
 }
 const rowsText = (rows) => rows.map((r) => r[0] + ': ' + r[1] + (r[2] && r[1] !== STATE.no ? ' ' + r[2] : '')).join('\n');
@@ -61,7 +62,7 @@ function drawRows(body, rows, view) {
 		value(left, text);
 		const side = cell.createDiv({ cls: 'bos-cell-side' });
 		// what the row is about may be a part of its text: a counterparty, an operation
-		const next = pivotOf((r.peer && r.peer.address) || r.find || (url && /^https:\/\/t\.me\/nft\//.test(url) ? url : text), view.subject) || pivotOf(name, view.subject);
+		const next = pivotOf((r.peer && r.peer.address) || r.seek || (url && /^https:\/\/t\.me\/nft\//.test(url) ? url : text), view.subject) || pivotOf(name, view.subject);
 		if (next) tool(side, 'lucide-scan-search', 'Проверить ' + next, () => view.lookup(next));
 		if (url) link(side, 'открыть', url);
 		last = name;

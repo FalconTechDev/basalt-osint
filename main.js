@@ -1051,7 +1051,7 @@ async function tonHistoryRows(ctx, v) {
 	return tonMoves(me, events).slice(0, 80).map((m) => {
 		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + m.item : m.type);
 		const r = row(day(m.time), (m.in ? '← получено ' : '→ отправлено ') + what + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.comment ? ' · «' + clip(m.comment, 90) + '»' : ''), tonLink(m.peer), m.scam ? 'warn' : undefined);
-		r.find = m.peer;
+		r.seek = m.peer;
 		return r;
 	});
 }
@@ -1072,15 +1072,89 @@ function giftPage(html, slug) {
 		const href = (/href="(https:\/\/(?:t\.me|tonviewer\.com|tonscan\.org)\/[^"\s<>]+)"/.exec(m[2]) || [])[1];
 		const r = row(GIFT_FIELDS[key] || key, text, href);
 		const address = (/(?:tonviewer\.com|tonscan\.org\/address)\/([EU]Q[A-Za-z0-9_-]{46})/.exec(m[2]) || [])[1];
-		if (address) r.find = address;
+		if (address) r.seek = address;
 		rows.push(r);
 	}
 	return rows.length ? [row('Подарок', plain(title || slug), 'https://t.me/nft/' + slug), ...rows] : [];
 }
-async function giftRows(slug) {
-	const r = await get('https://t.me/nft/' + enc(slug), { Accept: 'text/html' });
-	if (r.status !== 200) throw badAnswer(r.status);
-	return giftPage(r.text, slug);
+// the page is fetched once for both cards
+function giftRows(ctx, slug) {
+	if (!ctx.gift) {
+		ctx.gift = get('https://t.me/nft/' + enc(slug), { Accept: 'text/html' }).then((r) => { if (r.status !== 200) throw badAnswer(r.status); return giftPage(r.text, slug); });
+		ctx.gift.catch(() => { ctx.gift = null; });
+	}
+	return ctx.gift;
+}
+
+// What the page itself says about the owner: a linked account, a Telegram name kept on TON, a wallet, or only a shown name
+function ownerOf(rows) {
+	const r = rows.find((x) => x[0] === 'Владелец');
+	if (!r) return null;
+	const text = r[1].trim(), linked = /^https:\/\/t\.me\/([A-Za-z][A-Za-z0-9_]{3,31})\/?$/.exec(r[2] || ''), named = /^([a-z][a-z0-9_]{3,31})\.t\.me$/i.exec(text);
+	if (linked) return { kind: 'account', user: linked[1], shown: text };
+	if (named) return { kind: 'tonname', user: named[1], shown: text };
+	if (coinOf(text) === 'TON') return { kind: 'wallet', address: text, shown: text };
+	if (r.seek && coinOf(r.seek) === 'TON') return { kind: 'wallet', address: r.seek, shown: text };
+	return { kind: 'shown', shown: text };
+}
+// the public page of a Telegram name: what anyone sees by opening t.me/name
+function telegramPage(html) {
+	if (!/class="tgme_page_title"/.test(html)) return null;
+	const meta = (n) => plain((new RegExp('<meta property="og:' + n + '" content="([^"]*)"').exec(html) || [])[1] || '');
+	return { name: meta('title'), about: meta('description') };
+}
+function accountRow(user, how) {
+	const r = row('Аккаунт Telegram', '@' + user + (how ? ' · ' + how : ''), 'https://t.me/' + enc(user));
+	r.seek = '@' + user;
+	return r;
+}
+async function profileRows(user) {
+	const r = await get('https://t.me/' + enc(user), { Accept: 'text/html' }).catch(() => null);
+	const page = r && r.status === 200 ? telegramPage(r.text) : null;
+	if (!page) return [row('Открытый профиль', 'страница t.me/' + user + ' ничего не показывает')];
+	const rows = [row('Имя в профиле', page.name || '—')];
+	if (page.about && !/^You can (contact|view)/i.test(page.about)) rows.push(row('О себе', clip(page.about, 300)));
+	return rows;
+}
+// Telegram names that lie on a wallet as its property, found among its NFTs
+function walletNames(items) {
+	return items.filter((i) => nftKind(i) === 'username').map((i) => String((i.metadata && i.metadata.name) || i.dns || '').replace(/^@/, '').replace(/\.t\.me$/i, '')).filter((n) => /^[A-Za-z][A-Za-z0-9_]{3,31}$/.test(n));
+}
+async function walletAccountRows(address) {
+	const j = tonOk(await tonGet('accounts/' + enc(address))), friendly = tonFriendly(j.address);
+	const wallet = row('Кошелёк владельца', (j.name ? j.name + ' · ' : '') + friendly, tonLink(friendly));
+	wallet.seek = friendly;
+	const rows = [wallet], seen = new Set();
+	const add = (user, how) => { if (!seen.has(user.toLowerCase())) { seen.add(user.toLowerCase()); rows.push(accountRow(user, how)); } };
+	const label = /^([a-z][a-z0-9_]{3,31})\.t\.me$/i.exec(j.name || '');
+	if (label) add(label[1], 'кошелёк подписан этим именем');
+	const [back, nfts] = [await tonGet('accounts/' + enc(address) + '/dns/backresolve'), await tonGet('accounts/' + enc(address) + '/nfts?limit=200&indirect_ownership=true')];
+	const items = (nfts.json && nfts.json.nft_items) || [];
+	for (const name of walletNames(items).slice(0, 30)) add(name, 'имя лежит на этом кошельке');
+	for (const d of ((back.json && back.json.domains) || []).slice(0, 20)) {
+		const t = /^([a-z][a-z0-9_]{3,31})\.t\.me$/i.exec(d);
+		if (t) add(t[1], 'имя ведёт на этот кошелёк'); else rows.push(row('Домен', d));
+	}
+	const gifts = items.filter((i) => nftKind(i) === 'gift').length;
+	if (gifts) rows.push(row('Подарков на кошельке', gifts + (items.length >= 200 ? ' среди первых 200 NFT' : '')));
+	if (!seen.size) rows.push(row('Аккаунт Telegram', 'на кошельке нет открытых имён Telegram: по нему аккаунт не узнать'));
+	return rows;
+}
+async function giftOwnerRows(ctx, slug) {
+	const owner = ownerOf(await giftRows(ctx, slug));
+	if (!owner) return [];
+	if (owner.kind === 'shown') return [row('Показано на странице', owner.shown), row('Аккаунт Telegram', 'страница подарка не даёт ни ссылки, ни кошелька. По одному имени аккаунт не определить: тёзок много')];
+	if (owner.kind === 'account') return [accountRow(owner.user, 'ссылка со страницы подарка'), ...(await profileRows(owner.user))];
+	if (owner.kind === 'wallet') {
+		const rows = await walletAccountRows(owner.address), first = rows.find((r) => r[0] === 'Аккаунт Telegram' && r.seek);
+		return first ? [...rows, ...(await profileRows(first.seek.slice(1))), row('Что это значит', 'имя на кошельке обычно принадлежит его хозяину, но это не доказывает, кто пользуется аккаунтом: имя можно купить и не привязать')] : rows;
+	}
+	const head = [accountRow(owner.user, 'так владелец записан на странице подарка'), ...(await profileRows(owner.user))];
+	const resolved = await tonGet('dns/' + enc(owner.user.toLowerCase() + '.t.me') + '/resolve').catch(() => null);
+	const raw = resolved && resolved.json && resolved.json.wallet && resolved.json.wallet.address;
+	if (!raw) return [...head, row('Кошелёк владельца', 'по имени не найден')];
+	const rest = (await walletAccountRows(typeof raw === 'string' ? raw : raw.address)).filter((r) => String(r.seek || '').toLowerCase() !== '@' + owner.user.toLowerCase());
+	return [...head, ...rest.filter((r) => !/нет открытых имён/.test(r[1]))];
 }
 const giftLinkRows = (slug) => { const name = slug.split('-')[0]; return [row('Картинка', 'открыть изображение подарка', 'https://nft.fragment.com/gift/' + enc(slug.toLowerCase()) + '.webp'), row('Соседние номера', name + '-1, ' + name + '-2 …: измените номер в строке поиска'), row('Рынок', 'подарки на Fragment', 'https://fragment.com/gifts')]; };
 
@@ -1125,7 +1199,7 @@ async function utxoHistoryRows(ctx, coin, a) {
 	const { history } = utxoFlows(a, await utxoTxs(ctx, coin, a));
 	return history.slice(0, 80).map((h) => {
 		const r = row(h.time ? day(h.time) : 'ждёт подтверждения', (h.net > 0n ? '← получено ' : '→ отправлено ') + units(h.net < 0n ? -h.net : h.net, 8, 8) + ' ' + UTXO[coin].symbol + ' · адресов на другой стороне: ' + h.peers.length, (coin === 'Bitcoin' ? 'https://blockstream.info/tx/' : 'https://litecoinspace.org/tx/') + enc(h.id));
-		r.find = h.id;
+		r.seek = h.id;
 		return r;
 	});
 }
@@ -1167,12 +1241,12 @@ function ethMoves(a, txs) {
 	return moves;
 }
 async function ethHistoryRows(ctx, a) {
-	return ethMoves(a, await ethTxs(ctx, a)).slice(0, 50).map((m) => { const r = row(m.time ? day(m.time) : 'ждёт', (m.in ? '← ' : '→ ') + units(m.amount, 18) + ' ETH' + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.method ? ' · ' + clip(m.method, 30) : ''), 'https://eth.blockscout.com/tx/' + enc(m.id), m.scam ? 'warn' : undefined); r.find = m.id; return r; });
+	return ethMoves(a, await ethTxs(ctx, a)).slice(0, 50).map((m) => { const r = row(m.time ? day(m.time) : 'ждёт', (m.in ? '← ' : '→ ') + units(m.amount, 18) + ' ETH' + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.method ? ' · ' + clip(m.method, 30) : ''), 'https://eth.blockscout.com/tx/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.id; return r; });
 }
 const ethPeerRows = async (ctx, a) => peerRows(ethMoves(a, await ethTxs(ctx, a)), 18, 'ETH', ethLink);
 async function ethTokenRows(a) {
 	const j = expect(await get(ETH_API + 'addresses/' + enc(a) + '/token-transfers?type=ERC-20'));
-	return (j.items || []).slice(0, 50).map((t) => { const token = t.token || {}, incoming = String((t.to || {}).hash || '').toLowerCase() === a.toLowerCase(), other = (incoming ? t.from : t.to) || {}; const r = row(String(t.timestamp || '').slice(0, 16).replace('T', ' '), (incoming ? '← ' : '→ ') + units((t.total && t.total.value) || 0, Number((t.total && t.total.decimals) || token.decimals || 0)) + ' ' + clip(token.symbol, 16) + (incoming ? ' от ' : ' на ') + (other.ens_domain_name || other.name || other.hash), other.hash && ethLink(other.hash)); r.find = other.hash; return r; });
+	return (j.items || []).slice(0, 50).map((t) => { const token = t.token || {}, incoming = String((t.to || {}).hash || '').toLowerCase() === a.toLowerCase(), other = (incoming ? t.from : t.to) || {}; const r = row(String(t.timestamp || '').slice(0, 16).replace('T', ' '), (incoming ? '← ' : '→ ') + units((t.total && t.total.value) || 0, Number((t.total && t.total.decimals) || token.decimals || 0)) + ' ' + clip(token.symbol, 16) + (incoming ? ' от ' : ' на ') + (other.ens_domain_name || other.name || other.hash), other.hash && ethLink(other.hash)); r.seek = other.hash; return r; });
 }
 
 // ---------------------------------------------------------------- Tron and Solana
@@ -1198,7 +1272,7 @@ function tronMoves(a, list) {
 	return list.map((t) => { const incoming = t.to_address === a, info = t.tokenInfo || {}, tag = incoming ? t.from_address_tag : t.to_address_tag; return { time: Math.floor((t.block_ts || 0) / 1000), in: incoming, peer: incoming ? t.from_address : t.to_address, name: (tag && (tag.from_address_tag || tag.to_address_tag)) || '', amount: BigInt(String(t.quant || 0).split('.')[0]), decimals: Number(info.tokenDecimal === undefined ? 6 : info.tokenDecimal), symbol: clip(info.tokenAbbr || '?', 16), scam: !!t.riskTransaction, id: t.transaction_id }; }).filter((m) => m.peer && m.peer !== a);
 }
 async function tronHistoryRows(ctx, a) {
-	return tronMoves(a, await tronTransfers(ctx, a)).map((m) => { const r = row(day(m.time), (m.in ? '← ' : '→ ') + units(m.amount, m.decimals) + ' ' + m.symbol + (m.in ? ' от ' : ' на ') + (m.name || m.peer), 'https://tronscan.org/#/transaction/' + enc(m.id), m.scam ? 'warn' : undefined); r.find = m.peer; return r; });
+	return tronMoves(a, await tronTransfers(ctx, a)).map((m) => { const r = row(day(m.time), (m.in ? '← ' : '→ ') + units(m.amount, m.decimals) + ' ' + m.symbol + (m.in ? ' от ' : ' на ') + (m.name || m.peer), 'https://tronscan.org/#/transaction/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.peer; return r; });
 }
 // sums of different tokens must not be added together: the one met most often is counted
 async function tronPeerRows(ctx, a) {
@@ -1227,7 +1301,7 @@ async function txRows(hash) {
 		if (r.status === 404) return [];
 		const t = expect(r), rows = [row('Сеть', 'Ethereum', 'https://eth.blockscout.com/tx/' + enc(hash)), row('Статус', t.status || '—'), row('Сумма', units(t.value || 0, 18) + ' ETH')];
 		if (t.timestamp) rows.push(row('Время', String(t.timestamp).slice(0, 19).replace('T', ' ')));
-		for (const [label, side] of [['Отправитель', t.from], ['Получатель', t.to]]) if (side && side.hash) { const x = row(label, side.hash, ethLink(side.hash)); x.find = side.hash; rows.push(x); }
+		for (const [label, side] of [['Отправитель', t.from], ['Получатель', t.to]]) if (side && side.hash) { const x = row(label, side.hash, ethLink(side.hash)); x.seek = side.hash; rows.push(x); }
 		if (t.method) rows.push(row('Метод', t.method));
 		return rows;
 	}
@@ -1236,16 +1310,16 @@ async function txRows(hash) {
 	if (btc && btc.status === 200 && btc.json) {
 		rows.push(row('Сеть', 'Bitcoin', 'https://blockstream.info/tx/' + enc(hash)));
 		if (btc.json.status && btc.json.status.block_time) rows.push(row('Время', day(btc.json.status.block_time)));
-		for (const [label, list] of [['Откуда', (btc.json.vin || []).map((i) => i.prevout).filter(Boolean)], ['Куда', btc.json.vout || []]]) for (const o of list.slice(0, 30)) if (o.scriptpubkey_address) { const x = row(label, o.scriptpubkey_address + ' · ' + units(o.value, 8, 8) + ' BTC'); x.find = o.scriptpubkey_address; rows.push(x); }
+		for (const [label, list] of [['Откуда', (btc.json.vin || []).map((i) => i.prevout).filter(Boolean)], ['Куда', btc.json.vout || []]]) for (const o of list.slice(0, 30)) if (o.scriptpubkey_address) { const x = row(label, o.scriptpubkey_address + ' · ' + units(o.value, 8, 8) + ' BTC'); x.seek = o.scriptpubkey_address; rows.push(x); }
 	}
 	if (ton && ton.status === 200 && ton.json) {
 		rows.push(row('Сеть', 'TON', 'https://tonviewer.com/transaction/' + enc(hash)), row('Время', day(ton.json.timestamp)));
-		for (const act of ton.json.actions || []) { const p = act.simple_preview || {}; rows.push(row(p.name || act.type, clip(p.description, 160))); const b = act[act.type] || {}; for (const [label, side] of [['Отправитель', b.sender], ['Получатель', b.recipient]]) if (side && side.address) { const f = tonFriendly(side.address), x = row(label, (side.name ? side.name + ' · ' : '') + f, tonLink(f)); x.find = f; rows.push(x); } }
+		for (const act of ton.json.actions || []) { const p = act.simple_preview || {}; rows.push(row(p.name || act.type, clip(p.description, 160))); const b = act[act.type] || {}; for (const [label, side] of [['Отправитель', b.sender], ['Получатель', b.recipient]]) if (side && side.address) { const f = tonFriendly(side.address), x = row(label, (side.name ? side.name + ' · ' : '') + f, tonLink(f)); x.seek = f; rows.push(x); } }
 	}
 	if (tron && tron.status === 200 && tron.json && tron.json.hash) {
 		rows.push(row('Сеть', 'Tron', 'https://tronscan.org/#/transaction/' + enc(hash)));
 		if (tron.json.timestamp) rows.push(row('Время', day(tron.json.timestamp / 1000)));
-		for (const [label, a] of [['Отправитель', tron.json.ownerAddress], ['Получатель', tron.json.toAddress]]) if (a) { const x = row(label, a, tronLink(a)); x.find = a; rows.push(x); }
+		for (const [label, a] of [['Отправитель', tron.json.ownerAddress], ['Получатель', tron.json.toAddress]]) if (a) { const x = row(label, a, tronLink(a)); x.seek = a; rows.push(x); }
 	}
 	return rows;
 }
@@ -1348,7 +1422,8 @@ const CHECKS = {
 		check('tx', 'Операция', 'blockstream.info, eth.blockscout.com, tonapi.io, tronscan', (v) => txRows(v)),
 	],
 	gift: [
-		check('gift', 'Подарок Telegram', 'открытая страница t.me', (v) => giftRows(v)),
+		check('gift', 'Подарок Telegram', 'открытая страница t.me', (v, ctx) => giftRows(ctx, v)),
+		check('giftowner', 'Аккаунты владельца', 't.me и tonapi.io, только открытые данные', (v, ctx) => giftOwnerRows(ctx, v)),
 		check('giftlinks', 'Ещё о подарке', 'открывается в браузере по нажатию', async (v) => giftLinkRows(v)),
 	],
 	text: [],
@@ -1585,6 +1660,7 @@ function link(parent, text, url, cls) {
 function pivotOf(text, subject) {
 	const s = String(text).trim().replace(/\.$/, ''), f = detect(s);
 	if (f.type === 'gift') return f.value !== subject ? 't.me/nft/' + f.value : '';
+	if (f.type === 'user' && s[0] === '@') return f.value !== subject ? s : '';
 	return ['domain', 'ip', 'email', 'crypto', 'tx'].includes(f.type) && f.value !== subject && !(f.type === 'ip' && isLocalIp(f.value)) ? f.value : '';
 }
 const rowsText = (rows) => rows.map((r) => r[0] + ': ' + r[1] + (r[2] && r[1] !== STATE.no ? ' ' + r[2] : '')).join('\n');
@@ -1603,7 +1679,7 @@ function drawRows(body, rows, view) {
 		value(left, text);
 		const side = cell.createDiv({ cls: 'bos-cell-side' });
 		// what the row is about may be a part of its text: a counterparty, an operation
-		const next = pivotOf((r.peer && r.peer.address) || r.find || (url && /^https:\/\/t\.me\/nft\//.test(url) ? url : text), view.subject) || pivotOf(name, view.subject);
+		const next = pivotOf((r.peer && r.peer.address) || r.seek || (url && /^https:\/\/t\.me\/nft\//.test(url) ? url : text), view.subject) || pivotOf(name, view.subject);
 		if (next) tool(side, 'lucide-scan-search', 'Проверить ' + next, () => view.lookup(next));
 		if (url) link(side, 'открыть', url);
 		last = name;
@@ -2003,4 +2079,4 @@ class OsintPlugin extends Plugin {
 }
 
 module.exports = OsintPlugin;
-module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };
+module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };
