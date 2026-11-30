@@ -1,7 +1,7 @@
 'use strict';
 // OSINT for Basalt: lookups in public registries and public APIs, search queries, photo metadata, a report as a note.
 // A request goes out only when a button is pressed, and only to the sources named next to the result.
-const { Plugin, ItemView, Notice, requestUrl } = require('obsidian');
+const { Plugin, ItemView, Notice, requestUrl, setIcon } = require('obsidian');
 
 const VIEW = 'basalt-osint';
 
@@ -194,105 +194,252 @@ function report(subject, sections, when) {
 }
 
 // ---------------------------------------------------------------- the tab
+const KINDS = {
+	domain: { label: 'Домен', icon: 'lucide-globe', example: 'example.com', what: 'DNS, регистрация, поддомены, веб-архив' },
+	ip: { label: 'IP-адрес', icon: 'lucide-network', example: '1.1.1.1', what: 'Обратная запись и сеть' },
+	user: { label: 'Ник', icon: 'lucide-at-sign', example: '@octocat', what: 'Учётные записи на ' + SITES.length + ' сайтах' },
+	text: { label: 'Текст', icon: 'lucide-text-search', example: 'любые слова', what: 'Запросы для поисковиков' },
+	photo: { label: 'Фото', icon: 'lucide-image', example: 'JPEG-файл', what: 'Камера, дата, координаты. Без отправки' },
+};
+
+const icon = (parent, name, cls) => { const el = parent.createSpan({ cls: 'bos-icon' + (cls ? ' ' + cls : '') }); setIcon(el, name); return el; };
+async function copy(text, what) {
+	try { await navigator.clipboard.writeText(text); new Notice((what || 'Значение') + ': скопировано', 1500); } catch (e) { new Notice('Не удалось скопировать'); }
+}
+function button(parent, name, text, cls) {
+	const b = parent.createEl('button', { cls: 'bos-btn' + (cls ? ' ' + cls : '') });
+	if (name) icon(b, name);
+	if (text) b.createSpan({ text });
+	return b;
+}
+function tool(parent, name, label, run) {
+	const b = button(parent, name, '', 'is-tool');
+	b.setAttribute('aria-label', label);
+	b.addEventListener('click', run);
+	return b;
+}
+function value(parent, text, cls) {
+	const v = parent.createEl('button', { text, cls: 'bos-val' + (cls ? ' ' + cls : '') });
+	v.setAttribute('title', 'Скопировать');
+	v.addEventListener('click', () => copy(text));
+	return v;
+}
+function link(parent, text, url, cls) {
+	const a = parent.createEl('a', { text, href: url, cls: cls || 'bos-link' });
+	a.addEventListener('click', (e) => { e.preventDefault(); window.open(url, '_blank'); });
+	return a;
+}
+
+// how each kind of result is drawn; the rows themselves are the same ones the note is made of
+function drawRows(body, rows) {
+	const table = body.createDiv({ cls: 'bos-table' });
+	let last = null;
+	for (const [name, text, url] of rows) {
+		const row = table.createDiv({ cls: 'bos-row' + (name === last ? ' is-more' : '') });
+		row.createDiv({ text: name === last ? '' : name, cls: 'bos-k' });
+		const cell = row.createDiv({ cls: 'bos-cell' });
+		value(cell, text);
+		if (url) link(cell, 'открыть', url);
+		last = name;
+	}
+}
+function drawAccounts(body, rows) {
+	const there = rows.filter((r) => r[1] === STATE.yes), no = rows.filter((r) => r[1] === STATE.no), unsure = rows.filter((r) => r[1] !== STATE.yes && r[1] !== STATE.no);
+	const grid = body.createDiv({ cls: 'bos-grid' });
+	for (const [name, state, url] of there.concat(unsure)) {
+		const card = link(grid, '', url, 'bos-acc ' + (state === STATE.yes ? 'is-yes' : 'is-unknown'));
+		card.createSpan({ cls: 'bos-dot' });
+		const t = card.createDiv({ cls: 'bos-acc-text' });
+		t.createDiv({ text: name, cls: 'bos-acc-name' }); t.createDiv({ text: state === STATE.yes ? url.replace(/^https:\/\//, '') : state, cls: 'bos-acc-sub' });
+		icon(card, 'lucide-arrow-up-right', 'bos-acc-go');
+	}
+	if (no.length) {
+		const line = body.createDiv({ cls: 'bos-absent' });
+		line.createSpan({ text: 'Нет на:', cls: 'bos-muted' });
+		for (const r of no) line.createSpan({ text: r[0], cls: 'bos-chip' });
+	}
+	body.createDiv({ text: 'Одинаковый ник ещё не значит, что это один и тот же человек.', cls: 'bos-muted bos-foot' });
+}
+function drawNames(body, rows) {
+	let filter = null;
+	if (rows.length > 12) filter = body.createEl('input', { type: 'text', cls: 'bos-filter', attr: { placeholder: 'Фильтр', spellcheck: 'false', 'aria-label': 'Фильтр по именам' } });
+	const list = body.createDiv({ cls: 'bos-names' });
+	const cells = rows.map(([name, text]) => (name === 'Имя' ? value(list, text) : list.createSpan({ text: name.toLowerCase() + ' ' + text, cls: 'bos-muted' })));
+	if (filter) filter.addEventListener('input', () => { const q = filter.value.trim().toLowerCase(); cells.forEach((c, i) => { c.style.display = !q || rows[i][1].includes(q) ? '' : 'none'; }); });
+}
+
 class OsintView extends ItemView {
 	getViewType() { return VIEW; }
 	getDisplayText() { return 'OSINT'; }
 	getIcon() { return 'lucide-radar'; }
 
 	async onOpen() {
-		this.run = 0; this.subject = ''; this.sections = new Map();
+		this.run = 0; this.subject = ''; this.sections = new Map(); this.recent = [];
 		const el = this.contentEl; el.empty(); el.addClass('bos');
-		const bar = el.createDiv({ cls: 'bos-bar' });
-		this.input = bar.createEl('input', { type: 'text', attr: { placeholder: 'Домен, IP, @ник или любой текст', spellcheck: 'false', 'aria-label': 'Что искать' } });
-		this.go = bar.createEl('button', { text: 'Найти', cls: 'mod-cta' });
-		const photo = bar.createEl('button', { text: 'Метаданные фото…' });
-		this.save = bar.createEl('button', { text: 'В заметку' });
-		this.save.disabled = true;
-		const picker = bar.createEl('input', { type: 'file', attr: { accept: 'image/jpeg' } });
-		picker.hide();
-		this.out = el.createDiv({ cls: 'bos-out' });
-		this.go.addEventListener('click', () => this.search());
+		this.scroll = el.createDiv({ cls: 'bos-scroll' });
+		const page = this.scroll.createDiv({ cls: 'bos-page' });
+		const top = page.createDiv({ cls: 'bos-top' });
+		const box = top.createDiv({ cls: 'bos-search' });
+		icon(box, 'lucide-search', 'bos-lens');
+		this.input = box.createEl('input', { type: 'text', attr: { placeholder: 'Домен, IP, @ник или любой текст', spellcheck: 'false', 'aria-label': 'Что искать' } });
+		this.kind = box.createSpan({ cls: 'bos-kind' });
+		this.go = button(box, '', 'Найти', 'mod-cta');
+		this.picker = top.createEl('input', { type: 'file', attr: { accept: 'image/jpeg' } });
+		this.picker.hide();
+		tool(top, 'lucide-image', 'Метаданные фото', () => this.picker.click());
+		this.out = page.createDiv({ cls: 'bos-out' });
+		this.input.addEventListener('input', () => this.showKind());
 		this.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.search(); });
-		photo.addEventListener('click', () => picker.click());
-		picker.addEventListener('change', () => { const f = picker.files[0]; picker.value = ''; if (f) this.photo(f); });
-		this.save.addEventListener('click', () => this.toNote().catch((e) => new Notice('Заметка не сохранена: ' + e.message)));
+		this.go.addEventListener('click', () => this.search());
+		this.picker.addEventListener('change', () => { const f = this.picker.files[0]; this.picker.value = ''; if (f) this.photo(f); });
+		el.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
+		el.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) this.photo(f); });
+		this.home();
 	}
 
 	async onClose() { this.run++; }
 
-	start(subject) {
-		this.run++; this.subject = subject; this.sections = new Map(); this.save.disabled = true; this.out.empty();
+	showKind() {
+		const { type } = detect(this.input.value);
+		this.kind.setText(type === 'empty' ? '' : KINDS[type].label);
+	}
+
+	// the first screen: what can be typed here, and what was looked up since the tab was opened (kept nowhere)
+	home() {
+		this.run++; this.out.empty();
+		const tiles = this.out.createDiv({ cls: 'bos-tiles' });
+		for (const [key, k] of Object.entries(KINDS)) {
+			const t = tiles.createEl('button', { cls: 'bos-tile' });
+			icon(t, k.icon);
+			t.createDiv({ text: k.label, cls: 'bos-tile-name' });
+			t.createDiv({ text: k.what, cls: 'bos-muted' });
+			t.createDiv({ text: k.example, cls: 'bos-example' });
+			t.addEventListener('click', () => {
+				if (key === 'photo') { this.picker.click(); return; }
+				this.input.setAttribute('placeholder', 'Например: ' + k.example);
+				this.input.focus();
+			});
+		}
+		if (this.recent.length) {
+			const line = this.out.createDiv({ cls: 'bos-absent' });
+			line.createSpan({ text: 'Недавние:', cls: 'bos-muted' });
+			for (const v of this.recent) line.createEl('button', { text: v, cls: 'bos-chip is-link' }).addEventListener('click', () => { this.input.value = v; this.search(); });
+		}
+	}
+
+	start(subject, type) {
+		this.run++; this.subject = subject; this.sections = new Map(); this.total = 0; this.done = 0;
+		this.out.empty(); this.scroll.scrollTop = 0;
+		const head = this.out.createDiv({ cls: 'bos-subject' });
+		tool(head, 'lucide-arrow-left', 'К началу', () => { this.input.value = ''; this.showKind(); this.home(); });
+		icon(head, KINDS[type].icon, 'bos-subject-icon');
+		const t = head.createDiv({ cls: 'bos-subject-text' });
+		value(t, subject, 'bos-name');
+		this.state = t.createDiv({ cls: 'bos-muted' });
+		this.save = button(head, 'lucide-file-plus-2', 'В заметку');
+		this.save.disabled = true;
+		this.save.addEventListener('click', () => this.toNote().catch((e) => new Notice('Заметка не сохранена: ' + e.message)));
+		this.tabs = this.out.createDiv({ cls: 'bos-jump' });
+		this.cards = this.out.createDiv({ cls: 'bos-cards' });
+		this.progress(type);
 		return this.run;
 	}
 
+	progress(type) {
+		if (type) this.type = type;
+		const failed = [...this.sections.values()].filter((d) => d.error).length;
+		this.state.setText(KINDS[this.type].label + (!this.total ? '' : this.done < this.total ? ' · получено ' + this.done + ' из ' + this.total : failed ? ' · готово, не ответили: ' + failed : ' · готово'));
+	}
+
+	card(title, source) {
+		const el = this.cards.createDiv({ cls: 'bos-card' }), head = el.createDiv({ cls: 'bos-head' });
+		head.createSpan({ text: title, cls: 'bos-title' });
+		const count = head.createSpan({ cls: 'bos-count' });
+		head.createSpan({ text: source, cls: 'bos-src' });
+		const tools = head.createDiv({ cls: 'bos-tools' });
+		const body = el.createDiv({ cls: 'bos-body' });
+		const jump = this.tabs.createEl('button', { cls: 'bos-chip is-link' });
+		jump.createSpan({ cls: 'bos-dot' }); jump.createSpan({ text: title });
+		jump.addEventListener('click', () => el.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+		return { el, count, tools, body, jump };
+	}
+
 	// one block of results; `job` returns rows [name, value, link?]
-	async section(run, title, source, job) {
-		const box = this.out.createDiv({ cls: 'bos-sec' }), head = box.createDiv({ cls: 'bos-head' });
-		head.createSpan({ text: title, cls: 'bos-title' }); head.createSpan({ text: source, cls: 'bos-src' });
-		const body = box.createDiv({ cls: 'bos-body', text: 'Запрашиваю…' });
-		const data = { title, source, rows: [], error: '' };
+	async section(run, title, source, job, draw) {
+		const card = this.card(title, source), data = { title, source, rows: [], error: '' };
 		this.sections.set(title, data);
-		try { data.rows = await job(); } catch (e) { data.error = e.message; }
-		if (run !== this.run) return;
-		body.empty();
-		if (data.error) body.createDiv({ text: 'Не получено: ' + data.error, cls: 'bos-err' });
-		else if (!data.rows.length) body.createDiv({ text: 'Ничего не найдено.', cls: 'bos-none' });
-		for (const [name, value, link] of data.rows) {
-			const row = body.createDiv({ cls: 'bos-row' });
-			row.createSpan({ text: name, cls: 'bos-k' }); row.createSpan({ text: value, cls: 'bos-v' + (value === STATE.yes ? ' is-yes' : '') });
-			if (link) this.link(row, 'открыть', link);
-		}
-		this.save.disabled = false;
+		this.total++;
+		const load = async () => {
+			card.body.empty(); card.tools.empty(); card.count.setText('');
+			card.jump.className = 'bos-chip is-link is-wait';
+			const wait = card.body.createDiv({ cls: 'bos-wait' });
+			for (let i = 0; i < 3; i++) wait.createDiv();
+			data.error = ''; data.rows = [];
+			try { data.rows = await job(); } catch (e) { data.error = e.message; }
+			if (run !== this.run) return false;
+			card.body.empty();
+			card.jump.className = 'bos-chip is-link ' + (data.error ? 'is-bad' : data.rows.length ? 'is-good' : 'is-none');
+			if (data.error) {
+				const line = card.body.createDiv({ cls: 'bos-fail' });
+				line.createSpan({ text: 'Не получено: ' + data.error, cls: 'bos-err' });
+				button(line, 'lucide-rotate-cw', 'Повторить').addEventListener('click', async () => { this.done--; this.progress(); if (await load()) { this.done++; this.progress(); } });
+			} else if (!data.rows.length) card.body.createDiv({ text: 'Ничего не найдено.', cls: 'bos-muted' });
+			else {
+				const found = draw === drawAccounts ? data.rows.filter((r) => r[1] === STATE.yes).length : data.rows.length;
+				card.count.setText(String(found));
+				tool(card.tools, 'lucide-copy', 'Скопировать всё', () => copy(data.rows.map((r) => r[0] + ': ' + r[1] + (r[2] && r[1] !== STATE.no ? ' ' + r[2] : '')).join('\n'), title));
+				(draw || drawRows)(card.body, data.rows);
+			}
+			return true;
+		};
+		if (await load()) { this.done++; this.save.disabled = false; this.progress(); }
 	}
 
-	link(parent, text, url) {
-		const a = parent.createEl('a', { text, href: url, cls: 'bos-link' });
-		a.addEventListener('click', (e) => { e.preventDefault(); window.open(url, '_blank'); });
-	}
-
-	queryBlock(value, type) {
-		const box = this.out.createDiv({ cls: 'bos-sec' }), head = box.createDiv({ cls: 'bos-head' });
-		head.createSpan({ text: 'Поисковые запросы', cls: 'bos-title' }); head.createSpan({ text: 'открываются в браузере по нажатию', cls: 'bos-src' });
-		const body = box.createDiv({ cls: 'bos-body' });
-		for (const [name, q] of queries(value, type)) {
-			const row = body.createDiv({ cls: 'bos-row' });
-			row.createSpan({ text: name, cls: 'bos-k' }); row.createSpan({ text: q, cls: 'bos-v' });
-			for (const [label, base] of ENGINES) this.link(row, label, base + enc(q));
+	queryCard(text, type) {
+		const card = this.card('Поисковые запросы', 'открываются в браузере');
+		card.jump.className = 'bos-chip is-link is-none';
+		for (const [name, q] of queries(text, type)) {
+			const row = card.body.createDiv({ cls: 'bos-query' });
+			const left = row.createDiv({ cls: 'bos-query-text' });
+			left.createDiv({ text: name }); value(left, q, 'bos-q');
+			const right = row.createDiv({ cls: 'bos-engines' });
+			for (const [label, base] of ENGINES) link(right, label, base + enc(q), 'bos-chip is-link');
 		}
 	}
 
 	search() {
-		const { type, value } = detect(this.input.value);
+		const found = detect(this.input.value), type = found.type, v = found.value;
 		if (type === 'empty') return;
-		const run = this.start(value);
+		this.recent = [this.input.value.trim(), ...this.recent.filter((x) => x !== this.input.value.trim())].slice(0, 8);
+		this.showKind();
+		const run = this.start(v, type);
 		if (type === 'domain') {
-			this.section(run, 'DNS', 'dns.google', () => dnsRows(value));
-			this.section(run, 'Регистрация', 'rdap.org', () => rdap('domain', value));
-			this.section(run, 'Поддомены из сертификатов', 'crt.sh', async () => {
-				const all = subdomains(expect(await get('https://crt.sh/?q=' + enc('%.' + value) + '&output=json')), value);
+			this.section(run, 'DNS', 'dns.google', () => dnsRows(v));
+			this.section(run, 'Регистрация', 'rdap.org', () => rdap('domain', v));
+			this.section(run, 'Поддомены', 'сертификаты, crt.sh', async () => {
+				const all = subdomains(expect(await get('https://crt.sh/?q=' + enc('%.' + v) + '&output=json')), v);
 				const rows = all.slice(0, 200).map((h) => ['Имя', h]);
 				if (all.length > 200) rows.push(['Ещё', String(all.length - 200)]);
 				return rows;
-			});
+			}, drawNames);
 			this.section(run, 'Веб-архив', 'archive.org', async () => {
-				const j = expect(await get('https://archive.org/wayback/available?url=' + enc(value)));
+				const j = expect(await get('https://archive.org/wayback/available?url=' + enc(v)));
 				const s = j.archived_snapshots && j.archived_snapshots.closest;
 				return s ? [['Последняя копия', String(s.timestamp).replace(/^(\d{4})(\d\d)(\d\d).*/, '$1-$2-$3'), String(s.url).replace(/^http:/, 'https:').replace(/[<>\s]/g, '')]] : [];
 			});
 		} else if (type === 'ip') {
-			if (isLocalIp(value)) { this.out.createDiv({ text: 'Это адрес локальной сети: в открытых реестрах о нём ничего нет.', cls: 'bos-none' }); return; }
-			this.section(run, 'Обратная DNS-запись', 'dns.google', async () => (await dns(reverseName(value), 'PTR')).map((v) => ['PTR', v]));
-			this.section(run, 'Сеть', 'rdap.org', () => rdap('ip', value));
+			if (isLocalIp(v)) { this.cards.createDiv({ text: 'Это адрес локальной сети: в открытых реестрах о нём ничего нет, никуда он не отправлен.', cls: 'bos-card bos-muted' }); return; }
+			this.section(run, 'Обратная запись', 'dns.google', async () => (await dns(reverseName(v), 'PTR')).map((x) => ['PTR', x]));
+			this.section(run, 'Сеть', 'rdap.org', () => rdap('ip', v));
 		} else if (type === 'user') {
-			this.section(run, 'Учётные записи с этим ником', 'открытые API самих сайтов', async () => (await Promise.all(SITES.map((s) => checkSite(s, value)))).map((r) => [r.site, STATE[r.state] + (r.note ? ' (' + r.note + ')' : ''), r.state === 'no' ? undefined : r.url]));
-			this.out.createDiv({ text: 'Одинаковый ник ещё не значит, что это один и тот же человек.', cls: 'bos-none' });
+			this.section(run, 'Учётные записи', 'открытые API сайтов', async () => (await Promise.all(SITES.map((s) => checkSite(s, v)))).map((r) => [r.site, STATE[r.state] + (r.note ? ' (' + r.note + ')' : ''), r.state === 'no' ? undefined : r.url]), drawAccounts);
 		}
-		this.queryBlock(value, type);
+		this.queryCard(v, type);
 	}
 
 	async photo(file) {
-		const run = this.start(file.name);
-		await this.section(run, 'Метаданные фото', 'файл на этом компьютере, никуда не отправляется', async () => exif(await file.arrayBuffer()));
+		const run = this.start(file.name, 'photo');
+		await this.section(run, 'Метаданные', 'файл читается на этом компьютере', async () => exif(await file.arrayBuffer()));
 	}
 
 	async toNote() {
@@ -301,7 +448,7 @@ class OsintView extends ItemView {
 		const vault = this.app.vault, dir = 'OSINT';
 		if (!(await vault.adapter.exists(dir))) await vault.createFolder(dir);
 		const now = new Date(), when = now.toLocaleString('ru-RU');
-		const base = dir + '/' + (this.subject.replace(/[\\/:*?"<>|#^[\]]+/g, '_').slice(0, 60) || 'отчёт') + ' ' + now.toISOString().slice(0, 10);
+		const base = dir + '/' + (this.subject.replace(/[\\/:*?"<>|#^[\]]+/g, '_').slice(0, 60) || 'отчёт') + ' ' + [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
 		let path = base + '.md';
 		for (let n = 2; await vault.adapter.exists(path); n++) path = base + ' ' + n + '.md';
 		const file = await vault.create(path, report(this.subject, sections, when));
