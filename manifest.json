@@ -1,9 +1,9 @@
 {
   "id": "basalt-osint",
   "name": "OSINT",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minAppVersion": "1.0.0",
-  "description": "Домены, IP, поиск ника по открытым API, поисковые запросы и метаданные фото; отчёт сохраняется в заметку.",
+  "description": "Сайты, домены, IP, email, ники, телефоны, кошельки и фото. Результаты сохраняются в заметку или карточками на доску.",
   "author": "FalconTechDev",
   "isDesktopOnly": true
 }

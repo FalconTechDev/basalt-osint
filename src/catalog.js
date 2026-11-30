@@ -1,0 +1,60 @@
+// ---------------------------------------------------------------- what runs for what
+// groups: 'passive' runs on "Найти" and never touches the checked site; 'visit' opens the site like a browser would;
+// 'audit' looks for weak spots and starts only after the owner's permission is confirmed.
+const check = (id, title, source, run, draw) => ({ id, title, source, run, draw });
+const CHECKS = {
+	domain: [
+		check('dns', 'DNS', 'dns.google', (v) => dnsRows(v)),
+		check('rdap', 'Регистрация', 'rdap.org', (v) => rdap('domain', v)),
+		check('mail', 'Защита почты', 'dns.google', (v) => mailRows(v)),
+		check('dnssec', 'DNSSEC и CAA', 'dns.google', (v) => dnssecRows(v)),
+		check('host', 'Серверы и порты', 'dns.google, Shodan InternetDB', (v) => hostRows(v)),
+		check('subs', 'Поддомены', 'crt.sh, CertSpotter, HackerTarget', (v) => subdomainRows(v), 'names'),
+		check('wayback', 'Веб-архив', 'archive.org', (v) => waybackRows(v)),
+		check('urlscan', 'Снимки сайта', 'urlscan.io', (v) => urlscanRows(v)),
+		check('threat', 'Угрозы', 'URLhaus и встроенный список', async (v, ctx) => (ctx.keys.urlhaus ? await urlhausRows(v, ctx.keys.urlhaus) : [row('URLhaus', 'нужен бесплатный ключ: добавьте его в настройках расширения (кнопка с шестерёнкой)', 'https://auth.abuse.ch/')]).concat([disposableRow(v)])),
+	],
+	visit: [
+		check('answer', 'Ответ сайта', 'запрос к самому сайту', (v, ctx) => answerRows(ctx, v)),
+		check('protect', 'Защитные заголовки', 'главная страница сайта', (v, ctx) => protectionRows(ctx, v), 'checks'),
+		check('tls', 'TLS-сертификат', 'соединение с сайтом', (v, ctx) => tlsRows(ctx, v)),
+		check('files', 'Открытые описания', 'security.txt, robots.txt, sitemap', (v, ctx) => publicFileRows(ctx, v)),
+	],
+	audit: [
+		check('paths', 'Открытые служебные файлы', PATHS.length + ' частых путей', (v, ctx) => exposedRows(ctx, v), 'checks'),
+		check('keys', 'Ключи в JavaScript', 'скрипты самого сайта', (v, ctx) => scriptKeyRows(ctx, v), 'checks'),
+		check('cors', 'CORS', 'запрос с чужим Origin', (v, ctx) => corsRows(ctx, v), 'checks'),
+		check('methods', 'Методы сервера', 'запрос OPTIONS', (v, ctx) => methodRows(ctx, v), 'checks'),
+		check('takeover', 'Перехват поддоменов', 'CNAME до 80 имён', (v, ctx) => takeoverRows(ctx, v), 'checks'),
+	],
+	ip: [
+		check('geo', 'Где находится', 'ipwho.is', (v) => geoRows(v)),
+		check('ptr', 'Обратная запись', 'dns.google', async (v) => (await dns(reverseName(v), 'PTR')).map((x) => row('PTR', x.replace(/\.$/, '')))),
+		check('net', 'Сеть', 'rdap.org', (v) => rdap('ip', v)),
+		check('ports', 'Порты и программы', 'Shodan InternetDB', (v) => internetDbRows(v)),
+		check('epss', 'Уязвимости по EPSS', 'InternetDB и first.org', (v) => epssRows(v), 'checks'),
+		check('bl', 'Чёрные списки', 'ваш DNS-сервер', (v) => blocklistRows(v), 'checks'),
+		check('tor', 'Tor', 'dnsel.torproject.org', (v) => torRows(v)),
+	],
+	email: [
+		check('maildomain', 'Почтовый домен', 'dns.google', (v) => emailDomainRows(v), 'checks'),
+		check('breaches', 'Утечки', 'XposedOrNot: туда уходит адрес', (v) => breachRows(v)),
+		check('gravatar', 'Gravatar', 'gravatar.com: уходит хэш адреса', (v) => gravatarRows(v)),
+		check('ghmail', 'GitHub', 'поиск GitHub: туда уходит адрес', (v) => githubByEmailRows(v)),
+	],
+	user: [
+		check('accounts', 'Учётные записи', 'открытые API и страницы сайтов', (v) => accountRows(v), 'accounts'),
+		check('ghuser', 'Профиль GitHub', 'api.github.com', (v) => githubProfileRows(v)),
+		check('keybase', 'Подтверждения Keybase', 'keybase.io', (v) => keybaseRows(v)),
+		check('sshkeys', 'SSH-ключи на GitHub', 'github.com', (v) => sshKeyRows(v)),
+	],
+	phone: [
+		check('phone', 'Что говорит сам номер', 'считается на этом компьютере', async (v) => phoneRows(v)),
+		check('phonelinks', 'Проверить вручную', 'открывается в браузере по нажатию', async (v) => phoneLinkRows(v)),
+	],
+	crypto: [
+		check('wallet', 'Адрес', 'считается на этом компьютере', async (v) => walletRows(v)),
+		check('btc', 'Движение Bitcoin', 'blockstream.info', async (v) => (coinOf(v) === 'Bitcoin' ? bitcoinRows(v) : [])),
+	],
+	text: [],
+};

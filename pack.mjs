@@ -1,5 +1,6 @@
 // builds dist/basalt-osint-<version>.zip: the three files Basalt installs
 import fs from 'fs'; import zlib from 'zlib';
+await import('./build.mjs');
 const { id, version } = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
 const parts = [], dir = []; let offset = 0;
 for (const name of ['manifest.json', 'main.js', 'styles.css']) {
