@@ -104,15 +104,7 @@ function drawNames(body, rows, view) {
 	for (const n of notes) body.createDiv({ text: n[0] + ': ' + n[1], cls: 'bos-muted bos-foot' });
 	if (filter) filter.addEventListener('input', () => { const q = filter.value.trim().toLowerCase(); cells.forEach((c, i) => { c.style.display = !q || names[i][1].includes(q) ? '' : 'none'; }); });
 }
-function drawPeers(body, rows, view) {
-	body.addClass('bos-peers');
-	drawRows(body, rows, view);
-	if (!rows.some((r) => r.peer)) return;
-	const graph = button(body.createDiv({ cls: 'bos-peer-actions' }), 'lucide-workflow', 'Граф связей на новую доску');
-	if (!boardsReady()) graph.disabled = true;
-	graph.addEventListener('click', async () => { graph.disabled = true; try { await view.graph(rows); } catch (e) { new Notice('Граф не создан: ' + e.message, 6000); } graph.disabled = false; });
-}
-const DRAW = { checks: drawChecks, accounts: drawAccounts, names: drawNames, peers: drawPeers };
+const DRAW = { checks: drawChecks, accounts: drawAccounts, names: drawNames, peers: drawPeers, stats: drawStats, gallery: drawGallery, tokens: drawTokens, timeline: drawTimeline, gift: drawGift, people: drawPeople };
 
 class OsintView extends ItemView {
 	constructor(leaf, plugin) { super(leaf); this.plugin = plugin; }
@@ -142,6 +134,16 @@ class OsintView extends ItemView {
 		this.picker.addEventListener('change', () => { const f = this.picker.files[0]; this.picker.value = ''; if (f) this.photo(f); });
 		el.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
 		el.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) this.photo(f); });
+		this.scroll.addEventListener('scroll', () => {
+			if (this.spy) return;
+			this.spy = requestAnimationFrame(() => {
+				this.spy = 0;
+				const line = this.scroll.getBoundingClientRect().top + 90;
+				let here = null;
+				for (const c of this.cardList || []) if (c.el.getBoundingClientRect().top <= line) here = c;
+				for (const c of this.cardList || []) c.jump.toggleClass('is-here', c === here);
+			});
+		}, { passive: true });
 		this.home();
 	}
 
@@ -155,18 +157,29 @@ class OsintView extends ItemView {
 	// the first screen: what can be typed here, and what was looked up since the tab was opened (kept nowhere)
 	home() {
 		this.run++; this.trail = []; this.current = ''; this.out.empty();
-		const tiles = this.out.createDiv({ cls: 'bos-tiles' });
-		for (const [key, k] of Object.entries(KINDS)) {
-			const t = tiles.createEl('button', { cls: 'bos-tile' });
-			icon(t, k.icon);
-			t.createDiv({ text: k.label, cls: 'bos-tile-name' });
-			t.createDiv({ text: k.what, cls: 'bos-muted' });
-			t.createDiv({ text: k.example, cls: 'bos-example' });
-			t.addEventListener('click', () => {
-				if (key === 'photo') { this.picker.click(); return; }
-				this.input.setAttribute('placeholder', 'Например: ' + k.example);
-				this.input.focus();
-			});
+		const quick = this.out.createDiv({ cls: 'bos-quick' });
+		button(quick, 'lucide-clipboard-paste', 'Взять из буфера и найти').addEventListener('click', async () => {
+			let text = ''; try { text = (await navigator.clipboard.readText()).trim(); } catch (e) { /* no access */ }
+			if (!text || text.length > 300 || /\n/.test(text)) { new Notice('В буфере нет одной строки, которую можно проверить'); return; }
+			this.lookup(text);
+		});
+		for (const [title, keys] of [['Блокчейн и Telegram', ['crypto', 'gift', 'tx']], ['Люди и контакты', ['user', 'email', 'phone']], ['Сайты и сети', ['domain', 'ip']], ['Прочее', ['text', 'photo']]]) {
+			const group = this.out.createDiv({ cls: 'bos-group' });
+			group.createDiv({ text: title, cls: 'bos-group-title' });
+			const tiles = group.createDiv({ cls: 'bos-tiles' });
+			for (const key of keys) {
+				const k = KINDS[key], t = tiles.createEl('button', { cls: 'bos-tile is-' + key });
+				icon(t, k.icon);
+				const words = t.createDiv({ cls: 'bos-tile-words' });
+				words.createDiv({ text: k.label, cls: 'bos-tile-name' });
+				words.createDiv({ text: k.what, cls: 'bos-muted' });
+				words.createDiv({ text: k.example, cls: 'bos-example' });
+				t.addEventListener('click', () => {
+					if (key === 'photo') { this.picker.click(); return; }
+					this.input.setAttribute('placeholder', 'Например: ' + k.example);
+					this.input.focus();
+				});
+			}
 		}
 		if (this.recent.length) {
 			const line = this.out.createDiv({ cls: 'bos-absent' });
@@ -175,20 +188,22 @@ class OsintView extends ItemView {
 		}
 	}
 
-	lookup(text) { this.input.value = text; this.search(); }
+	// following something that was found keeps the card it all started from
+	lookup(text) { this.input.value = text; this.search(false, true); }
 	back() {
 		const prev = this.trail.pop();
 		if (prev === undefined) { this.input.value = ''; this.showKind(); this.home(); return; }
-		this.input.value = prev; this.search(true);
+		this.input.value = prev; this.search(true, true);
 	}
 
 	start(subject, type) {
-		this.run++; this.subject = subject; this.type = type; this.sections = new Map(); this.total = 0; this.done = 0; this.onlyIssues = false; this.cardList = [];
+		this.run++; this.subject = subject; this.type = type; this.sections = new Map(); this.total = 0; this.done = 0; this.onlyIssues = false; this.cardList = []; this.picture = ''; this.back2board = null;
 		this.ctx = { keys: this.plugin.data.keys };
 		this.out.empty(); this.scroll.scrollTop = 0;
 		const head = this.out.createDiv({ cls: 'bos-subject' });
 		tool(head, 'lucide-arrow-left', 'Назад', () => this.back());
-		icon(head, KINDS[type].icon, 'bos-subject-icon');
+		this.face = head.createDiv({ cls: 'bos-subject-face' });
+		icon(this.face, KINDS[type].icon, 'bos-subject-icon');
 		const t = head.createDiv({ cls: 'bos-subject-text' });
 		value(t, subject, 'bos-name');
 		this.state = t.createDiv({ cls: 'bos-muted' });
@@ -199,12 +214,21 @@ class OsintView extends ItemView {
 		this.save.disabled = true; this.quick.disabled = true;
 		this.save.addEventListener('click', () => this.saveDialog());
 		this.showQuick();
-		const bar = this.out.createDiv({ cls: 'bos-bar' });
-		this.tabs = bar.createDiv({ cls: 'bos-jump' });
+		this.showOrigin();
+		const split = this.out.createDiv({ cls: 'bos-split' });
+		const bar = split.createDiv({ cls: 'bos-bar' });
 		this.issues = bar.createEl('button', { cls: 'bos-chip is-link bos-issues' });
 		this.issues.hide();
 		this.issues.addEventListener('click', () => { this.onlyIssues = !this.onlyIssues; this.applyIssues(); });
-		this.cards = this.out.createDiv({ cls: 'bos-cards' });
+		this.tabs = bar.createDiv({ cls: 'bos-jump' });
+		const tools = bar.createDiv({ cls: 'bos-bar-tools' });
+		const foldAll = button(tools, 'lucide-chevrons-down-up', 'Свернуть всё');
+		foldAll.addEventListener('click', () => {
+			const fold = this.cardList.some((c) => !c.el.classList.contains('is-folded'));
+			for (const c of this.cardList) { c.el.classList.toggle('is-folded', fold); const f = c.el.querySelector('.bos-fold'); if (f) f.setAttribute('aria-expanded', String(!fold)); }
+			foldAll.querySelector('span:last-child').setText(fold ? 'Развернуть всё' : 'Свернуть всё');
+		});
+		this.cards = split.createDiv({ cls: 'bos-cards' });
 		this.progress();
 		return this.run;
 	}
@@ -223,12 +247,34 @@ class OsintView extends ItemView {
 		await window.__bsBoard.append(path, graphCards(this.subject, rows, when), {});
 	}
 
-	data(sections) { return { subject: this.subject, kind: KINDS[this.type].label, sections: sections || [...this.sections.values()].filter((s) => s.ready) }; }
+	// opened from a card on a board: the result can go back to it in one press
+	showOrigin() {
+		const o = this.origin;
+		if (!o || !boardsReady() || !this.app.vault.getAbstractFileByPath(o.path)) return;
+		const line = this.out.createDiv({ cls: 'bos-origin' });
+		icon(line, 'lucide-layout-dashboard');
+		line.createSpan({ text: 'Из карточки на доске «' + o.path.replace(/\.board$/, '').split('/').pop() + '»' });
+		this.back2board = button(line, 'lucide-corner-up-left', 'Вернуть результат к карточке', 'mod-cta');
+		this.back2board.disabled = true;
+		this.back2board.addEventListener('click', async () => {
+			const d = this.data();
+			if (!d.sections.length) return;
+			this.back2board.disabled = true;
+			try { await deliver(this.app, { to: 'board', target: o.path, attachTo: o.id, open: true, folder: '', single: false }, d); } catch (e) { new Notice('Не добавлено: ' + e.message, 6000); }
+			this.back2board.disabled = false;
+		});
+		tool(line, 'lucide-x', 'Забыть эту карточку', () => { this.origin = null; line.remove(); this.back2board = null; });
+	}
+
+	data(sections) {
+		const list = sections || [...this.sections.values()].filter((s) => s.ready);
+		return { subject: this.subject, kind: KINDS[this.type].label, sections: list, picture: this.picture || '' };
+	}
 	saveDialog(sections) { const d = this.data(sections); if (d.sections.length) new SaveModal(this.plugin, d, () => this.showQuick()).open(); }
 	async saveSame(sections) {
 		const last = this.plugin.data.last, d = this.data(sections);
 		if (!last || !d.sections.length) return;
-		try { const path = await deliver(this.app, Object.assign({}, last, { open: false, back: this.leaf }), d); new Notice('Сохранено: ' + path, 3000); } catch (e) { new Notice('Не сохранено: ' + e.message, 6000); }
+		try { const path = await deliver(this.app, Object.assign({}, last, { open: false, back: this.leaf }), d); savedNotice(this.app, path); } catch (e) { new Notice('Не сохранено: ' + e.message, 6000); }
 	}
 
 	progress() {
@@ -299,12 +345,21 @@ class OsintView extends ItemView {
 				card.count.setText(String(found));
 				tool(card.tools, 'lucide-copy', 'Скопировать всё', () => copy(rowsText(rows), title));
 				(DRAW[draw] || drawRows)(card.body, rows, this);
+				if (!this.picture && this.plugin.data.images !== false) this.showFace(pictureOf(rows));
 			}
 			tool(card.tools, 'lucide-save', 'Сохранить только этот раздел', () => this.saveDialog([data]));
 			this.save.disabled = false; this.quick.disabled = false;
+			if (this.back2board) this.back2board.disabled = false;
 			return true;
 		};
 		if (await load()) { this.done++; this.progress(); }
+	}
+
+	showFace(url) {
+		if (!url) return;
+		this.picture = url;
+		this.face.empty();
+		picture(this.face, url, this.subject, 'bos-face', this);
 	}
 
 	runCheck(run, c, v, before) { return this.section(run, c.title, c.source, () => c.run(v, this.ctx), c.draw, before); }
@@ -340,9 +395,11 @@ class OsintView extends ItemView {
 		}
 	}
 
-	search(goingBack) {
+	search(goingBack, following) {
 		const raw = this.input.value.trim(), found = detect(raw), type = found.type, v = found.value;
 		if (type === 'empty') return;
+		// a new search typed by hand has nothing to do with that card any more
+		if (!following) this.origin = null;
 		if (!goingBack && this.current && this.current !== raw) this.trail.push(this.current);
 		this.current = raw;
 		this.recent = [raw, ...this.recent.filter((x) => x !== raw)].slice(0, 10);

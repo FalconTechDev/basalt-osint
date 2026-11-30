@@ -50,7 +50,7 @@ function listing(answers) {
 function systemResolve(name) {
 	return new Promise((resolve, reject) => {
 		const timer = setTimeout(() => reject(new Error('нет ответа')), 8000);
-		node('dns').resolve4(name, (err, list) => { clearTimeout(timer); if (!err) resolve(list); else if (err.code === 'ENOTFOUND' || err.code === 'ENODATA') resolve([]); else reject(new Error(err.code)); });
+		node('dns').lookup(name, { family: 4, all: true }, (err, list) => { clearTimeout(timer); if (!err) resolve(list.map((x) => x.address)); else if (err.code === 'ENOTFOUND' || err.code === 'ENODATA') resolve([]); else reject(new Error(err.code)); });
 	});
 }
 async function blocklistRows(ip) {
@@ -89,7 +89,7 @@ async function gravatarRows(email) {
 	if (r.status === 404) return [];
 	const j = expect(r), rows = [];
 	const add = (k, v) => { if (v) rows.push(row(k, v)); };
-	rows.push(row('Профиль', j.display_name || 'есть', j.profile_url));
+	rows.push(dress(row('Профиль', j.display_name || 'есть', j.profile_url), { avatar: j.avatar_url || '', title: j.display_name || 'Gravatar' }));
 	add('Описание', j.description); add('Место', j.location); add('Компания', j.company); add('Должность', j.job_title);
 	for (const a of j.verified_accounts || []) rows.push(row(a.service_label || 'Аккаунт', a.url, a.url));
 	return rows;
@@ -177,6 +177,7 @@ async function githubProfileRows(user) {
 	if (r.status === 404) return [];
 	const j = expect(r), rows = [];
 	const add = (k, v, l) => { if (v || v === 0) rows.push(row(k, v, l)); };
+	rows.push(dress(row('Аккаунт', j.login || user, 'https://github.com/' + enc(j.login || user)), { avatar: j.avatar_url || '', title: j.name || j.login || user, about: j.bio || '' }));
 	add('Имя', j.name); add('Тип', j.type === 'Organization' ? 'организация' : 'пользователь'); add('О себе', j.bio); add('Компания', j.company); add('Место', j.location);
 	add('Сайт', j.blog, /^https:\/\//.test(j.blog || '') ? j.blog : ''); add('Репозиториев', j.public_repos); add('Подписчиков', j.followers); add('Создан', String(j.created_at || '').slice(0, 10));
 	return rows;

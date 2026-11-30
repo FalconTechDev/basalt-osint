@@ -1,7 +1,7 @@
 'use strict';
 // OSINT for Basalt. Built from src/ by build.mjs: edit the sources, not this file.
 // A request goes out only after a button is pressed, and each result names where it went.
-const { Plugin, ItemView, Modal, Notice, requestUrl, setIcon } = require('obsidian');
+const { Plugin, ItemView, Modal, Menu, Notice, requestUrl, setIcon } = require('obsidian');
 
 const VIEW = 'basalt-osint';
 
@@ -90,7 +90,7 @@ function boardCards(subject, kind, sections, when, single) {
 	const cards = [{ text: '## ' + code(subject) + '\n\n' + kind + ' · ' + when, w: 300, color: '#c98b59' }];
 	for (const s of sections) {
 		const worst = s.rows.some((r) => r[3] === 'bad') ? '#e5484d' : s.rows.some((r) => r[3] === 'warn') ? '#d6b43c' : '';
-		const rows = s.rows.length > 40 ? s.rows.slice(0, 40).concat([['Ещё', (s.rows.length - 40) + ' строк, полный список сохраняется в заметку']]) : s.rows;
+		const rows = s.rows.length > 14 ? s.rows.slice(0, 14).concat([['Ещё', 'строк: ' + (s.rows.length - 14) + '. Полный список сохраняется в заметку или «всё в одной карточке»']]) : s.rows;
 		cards.push({ text: sectionMarkdown(Object.assign({}, s, { rows }), '###'), w: 380, color: worst, parent: 0 });
 	}
 	return cards;
@@ -732,7 +732,7 @@ function listing(answers) {
 function systemResolve(name) {
 	return new Promise((resolve, reject) => {
 		const timer = setTimeout(() => reject(new Error('нет ответа')), 8000);
-		node('dns').resolve4(name, (err, list) => { clearTimeout(timer); if (!err) resolve(list); else if (err.code === 'ENOTFOUND' || err.code === 'ENODATA') resolve([]); else reject(new Error(err.code)); });
+		node('dns').lookup(name, { family: 4, all: true }, (err, list) => { clearTimeout(timer); if (!err) resolve(list.map((x) => x.address)); else if (err.code === 'ENOTFOUND' || err.code === 'ENODATA') resolve([]); else reject(new Error(err.code)); });
 	});
 }
 async function blocklistRows(ip) {
@@ -771,7 +771,7 @@ async function gravatarRows(email) {
 	if (r.status === 404) return [];
 	const j = expect(r), rows = [];
 	const add = (k, v) => { if (v) rows.push(row(k, v)); };
-	rows.push(row('Профиль', j.display_name || 'есть', j.profile_url));
+	rows.push(dress(row('Профиль', j.display_name || 'есть', j.profile_url), { avatar: j.avatar_url || '', title: j.display_name || 'Gravatar' }));
 	add('Описание', j.description); add('Место', j.location); add('Компания', j.company); add('Должность', j.job_title);
 	for (const a of j.verified_accounts || []) rows.push(row(a.service_label || 'Аккаунт', a.url, a.url));
 	return rows;
@@ -859,6 +859,7 @@ async function githubProfileRows(user) {
 	if (r.status === 404) return [];
 	const j = expect(r), rows = [];
 	const add = (k, v, l) => { if (v || v === 0) rows.push(row(k, v, l)); };
+	rows.push(dress(row('Аккаунт', j.login || user, 'https://github.com/' + enc(j.login || user)), { avatar: j.avatar_url || '', title: j.name || j.login || user, about: j.bio || '' }));
 	add('Имя', j.name); add('Тип', j.type === 'Organization' ? 'организация' : 'пользователь'); add('О себе', j.bio); add('Компания', j.company); add('Место', j.location);
 	add('Сайт', j.blog, /^https:\/\//.test(j.blog || '') ? j.blog : ''); add('Репозиториев', j.public_repos); add('Подписчиков', j.followers); add('Создан', String(j.created_at || '').slice(0, 10));
 	return rows;
@@ -905,6 +906,7 @@ function tally(moves) {
 		let p = by.get(m.peer);
 		if (!p) by.set(m.peer, (p = { peer: m.peer, name: '', inN: 0, outN: 0, inSum: 0n, outSum: 0n, scam: false }));
 		if (m.name) p.name = m.name;
+		if (m.icon) p.icon = m.icon;
 		if (m.scam) p.scam = true;
 		if (m.in) { p.inN++; p.inSum += m.amount; } else { p.outN++; p.outSum += m.amount; }
 	}
@@ -916,7 +918,7 @@ function peerRows(moves, decimals, symbol, link) {
 		if (p.inN) parts.push('получено от него: ' + p.inN + ' раз, ' + units(p.inSum, decimals) + ' ' + symbol);
 		if (p.outN) parts.push('отправлено ему: ' + p.outN + ' раз, ' + units(p.outSum, decimals) + ' ' + symbol);
 		const r = row(p.peer, (p.name ? p.name + ' · ' : '') + parts.join('; ') + (p.scam ? ' · помечен обозревателем как мошеннический' : ''), link(p.peer), p.scam ? 'bad' : undefined);
-		r.peer = { address: p.peer, name: p.name, scam: p.scam, text: parts.join('; ') };
+		r.peer = { address: p.peer, name: p.name, scam: p.scam, text: parts.join('; '), icon: p.icon, inN: p.inN, outN: p.outN, inAmount: p.inSum ? units(p.inSum, decimals) + ' ' + symbol : '', outAmount: p.outSum ? units(p.outSum, decimals) + ' ' + symbol : '' };
 		return r;
 	});
 }
@@ -991,7 +993,8 @@ async function tonTokenRows(ctx, v) {
 	const j = tonOk(await tonGet('accounts/' + enc(await tonAddress(ctx, v)) + '/jettons'));
 	return (j.balances || []).filter((b) => b.balance !== '0').slice(0, 100).map((b) => {
 		const t = b.jetton || {}, doubt = t.verification === 'blacklist';
-		return row(clip(t.symbol || t.name || '?', 24), units(b.balance, t.decimals === undefined ? 9 : t.decimals) + ' · ' + clip(t.name, 60) + (doubt ? ' · в чёрном списке' : t.verification === 'whitelist' ? ' · проверенный' : ''), tonLink(t.address), doubt ? 'bad' : undefined);
+		const amount = units(b.balance, t.decimals === undefined ? 9 : t.decimals), marks = doubt ? ' · в чёрном списке' : t.verification === 'whitelist' ? ' · проверенный' : '';
+		return dress(row(clip(t.symbol || t.name || '?', 24), amount + ' · ' + clip(t.name, 60) + marks, tonLink(t.address), doubt ? 'bad' : undefined), { img: t.image, title: clip(t.symbol || t.name || '?', 24), sub: clip(t.name, 60) + marks, amount });
 	});
 }
 
@@ -1012,7 +1015,10 @@ function nftRows(items) {
 		const meta = it.metadata || {}, name = clip(meta.name || it.dns || 'без названия', 80), col = (it.collection && it.collection.name) || '';
 		const doubt = it.trust === 'blacklist';
 		const text = name + (kind === 'gift' ? ' · ' + traits(meta) : kind === 'other' && col ? ' · коллекция ' + clip(col, 50) : '') + (it.sale ? ' · выставлен на продажу' : '') + (doubt ? ' · в чёрном списке (часто это рекламная рассылка)' : '');
-		return row(label[kind], text, kind === 'gift' ? 'https://t.me/nft/' + giftSlug(meta.name) : tonLink(it.address), doubt ? 'warn' : undefined);
+		const preview = (it.previews || []).find((p) => p.resolution === '500x500') || (it.previews || [])[1];
+		const handle = kind === 'username' ? '@' + String(meta.name || it.dns || '').replace(/^@/, '').replace(/\.t\.me$/i, '') : '';
+		return dress(row(label[kind], text, kind === 'gift' ? 'https://t.me/nft/' + giftSlug(meta.name) : tonLink(it.address), doubt ? 'warn' : undefined),
+			{ kind, img: (preview && preview.url) || meta.image, title: name, sub: kind === 'other' ? clip(col, 40) : label[kind], traits: kind === 'gift' ? (meta.attributes || []).map((x) => [String(x.trait_type), String(x.value)]) : [], target: kind === 'gift' ? 't.me/nft/' + giftSlug(meta.name) : /^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(handle) ? handle : '' });
 	});
 }
 async function tonNftRows(ctx, v) {
@@ -1042,17 +1048,17 @@ function tonMoves(me, events) {
 		if (!from || !to || act.status === 'failed') continue;
 		const incoming = to.address === me, other = incoming ? from : to;
 		if (other.address === me) continue;
-		moves.push({ time: e.timestamp, type: act.type, in: incoming, peer: tonFriendly(other.address), name: other.name || '', scam: !!(other.is_scam || e.is_scam), amount: act.type === 'TonTransfer' ? BigInt(body.amount || 0) : 0n, jetton: act.type === 'JettonTransfer' && body.jetton ? units(body.amount || 0, body.jetton.decimals === undefined ? 9 : body.jetton.decimals) + ' ' + clip(body.jetton.symbol, 16) : '', item: act.type === 'NftItemTransfer' ? tonFriendly(body.nft) : '', comment: body.comment || '' });
+		moves.push({ time: e.timestamp, type: act.type, in: incoming, peer: tonFriendly(other.address), name: other.name || '', icon: other.icon || '', scam: !!(other.is_scam || e.is_scam), amount: act.type === 'TonTransfer' ? BigInt(body.amount || 0) : 0n, jetton: act.type === 'JettonTransfer' && body.jetton ? units(body.amount || 0, body.jetton.decimals === undefined ? 9 : body.jetton.decimals) + ' ' + clip(body.jetton.symbol, 16) : '', item: act.type === 'NftItemTransfer' ? tonFriendly(body.nft) : '', comment: body.comment || '' });
 	}
 	return moves;
 }
 async function tonHistoryRows(ctx, v) {
 	const { me, events } = await tonEvents(ctx, v);
 	return tonMoves(me, events).slice(0, 80).map((m) => {
-		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + m.item : m.type);
+		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + short(m.item) : m.type);
 		const r = row(day(m.time), (m.in ? '← получено ' : '→ отправлено ') + what + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.comment ? ' · «' + clip(m.comment, 90) + '»' : ''), tonLink(m.peer), m.scam ? 'warn' : undefined);
 		r.seek = m.peer;
-		return r;
+		return dress(r, { in: m.in, amount: what, who: m.name || m.peer, comment: clip(m.comment, 140) });
 	});
 }
 async function tonPeerRows(ctx, v) {
@@ -1075,7 +1081,7 @@ function giftPage(html, slug) {
 		if (address) r.seek = address;
 		rows.push(r);
 	}
-	return rows.length ? [row('Подарок', plain(title || slug), 'https://t.me/nft/' + slug), ...rows] : [];
+	return rows.length ? [dress(row('Подарок', plain(title || slug), 'https://t.me/nft/' + slug), { hero: 'https://nft.fragment.com/gift/' + enc(slug.toLowerCase()) + '.webp' }), ...rows] : [];
 }
 // the page is fetched once for both cards
 function giftRows(ctx, slug) {
@@ -1101,7 +1107,7 @@ function ownerOf(rows) {
 function telegramPage(html) {
 	if (!/class="tgme_page_title"/.test(html)) return null;
 	const meta = (n) => plain((new RegExp('<meta property="og:' + n + '" content="([^"]*)"').exec(html) || [])[1] || '');
-	return { name: meta('title'), about: meta('description') };
+	return { name: meta('title'), about: meta('description'), image: meta('image') };
 }
 function accountRow(user, how) {
 	const r = row('Аккаунт Telegram', '@' + user + (how ? ' · ' + how : ''), 'https://t.me/' + enc(user));
@@ -1112,8 +1118,9 @@ async function profileRows(user) {
 	const r = await get('https://t.me/' + enc(user), { Accept: 'text/html' }).catch(() => null);
 	const page = r && r.status === 200 ? telegramPage(r.text) : null;
 	if (!page) return [row('Открытый профиль', 'страница t.me/' + user + ' ничего не показывает')];
-	const rows = [row('Имя в профиле', page.name || '—')];
-	if (page.about && !/^You can (contact|view)/i.test(page.about)) rows.push(row('О себе', clip(page.about, 300)));
+	const about = page.about && !/^You can (contact|view)/i.test(page.about) ? clip(page.about, 300) : '';
+	const rows = [dress(row('Имя в профиле', page.name || '—'), { avatar: page.image || '', title: page.name || '@' + user, about })];
+	if (about) rows.push(row('О себе', about));
 	return rows;
 }
 // Telegram names that lie on a wallet as its property, found among its NFTs
@@ -1200,7 +1207,7 @@ async function utxoHistoryRows(ctx, coin, a) {
 	return history.slice(0, 80).map((h) => {
 		const r = row(h.time ? day(h.time) : 'ждёт подтверждения', (h.net > 0n ? '← получено ' : '→ отправлено ') + units(h.net < 0n ? -h.net : h.net, 8, 8) + ' ' + UTXO[coin].symbol + ' · адресов на другой стороне: ' + h.peers.length, (coin === 'Bitcoin' ? 'https://blockstream.info/tx/' : 'https://litecoinspace.org/tx/') + enc(h.id));
 		r.seek = h.id;
-		return r;
+		return dress(r, { in: h.net > 0n, amount: units(h.net < 0n ? -h.net : h.net, 8, 8) + ' ' + UTXO[coin].symbol, comment: 'адресов на другой стороне: ' + h.peers.length });
 	});
 }
 async function utxoPeerRows(ctx, coin, a) {
@@ -1241,7 +1248,7 @@ function ethMoves(a, txs) {
 	return moves;
 }
 async function ethHistoryRows(ctx, a) {
-	return ethMoves(a, await ethTxs(ctx, a)).slice(0, 50).map((m) => { const r = row(m.time ? day(m.time) : 'ждёт', (m.in ? '← ' : '→ ') + units(m.amount, 18) + ' ETH' + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.method ? ' · ' + clip(m.method, 30) : ''), 'https://eth.blockscout.com/tx/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.id; return r; });
+	return ethMoves(a, await ethTxs(ctx, a)).slice(0, 50).map((m) => { const r = row(m.time ? day(m.time) : 'ждёт', (m.in ? '← ' : '→ ') + units(m.amount, 18) + ' ETH' + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.method ? ' · ' + clip(m.method, 30) : ''), 'https://eth.blockscout.com/tx/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.id; return dress(r, { in: m.in, amount: units(m.amount, 18) + ' ETH', who: m.name || m.peer, comment: clip(m.method, 40) }); });
 }
 const ethPeerRows = async (ctx, a) => peerRows(ethMoves(a, await ethTxs(ctx, a)), 18, 'ETH', ethLink);
 async function ethTokenRows(a) {
@@ -1272,7 +1279,7 @@ function tronMoves(a, list) {
 	return list.map((t) => { const incoming = t.to_address === a, info = t.tokenInfo || {}, tag = incoming ? t.from_address_tag : t.to_address_tag; return { time: Math.floor((t.block_ts || 0) / 1000), in: incoming, peer: incoming ? t.from_address : t.to_address, name: (tag && (tag.from_address_tag || tag.to_address_tag)) || '', amount: BigInt(String(t.quant || 0).split('.')[0]), decimals: Number(info.tokenDecimal === undefined ? 6 : info.tokenDecimal), symbol: clip(info.tokenAbbr || '?', 16), scam: !!t.riskTransaction, id: t.transaction_id }; }).filter((m) => m.peer && m.peer !== a);
 }
 async function tronHistoryRows(ctx, a) {
-	return tronMoves(a, await tronTransfers(ctx, a)).map((m) => { const r = row(day(m.time), (m.in ? '← ' : '→ ') + units(m.amount, m.decimals) + ' ' + m.symbol + (m.in ? ' от ' : ' на ') + (m.name || m.peer), 'https://tronscan.org/#/transaction/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.peer; return r; });
+	return tronMoves(a, await tronTransfers(ctx, a)).map((m) => { const r = row(day(m.time), (m.in ? '← ' : '→ ') + units(m.amount, m.decimals) + ' ' + m.symbol + (m.in ? ' от ' : ' на ') + (m.name || m.peer), 'https://tronscan.org/#/transaction/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.peer; return dress(r, { in: m.in, amount: units(m.amount, m.decimals) + ' ' + m.symbol, who: m.name || m.peer }); });
 }
 // sums of different tokens must not be added together: the one met most often is counted
 async function tronPeerRows(ctx, a) {
@@ -1329,27 +1336,27 @@ function walletChecks(coin) {
 	const mk = (id, title, source, run, draw) => check(id, title, source, run, draw);
 	const first = mk('wallet', 'Адрес', 'считается на этом компьютере', async (v) => walletRows(v));
 	if (coin === 'TON') return [
-		mk('account', 'Кошелёк', 'tonapi.io', (v, ctx) => tonAccountRows(ctx, v)),
-		mk('nfts', 'Подарки Telegram и NFT', 'tonapi.io', (v, ctx) => tonNftRows(ctx, v)),
+		mk('account', 'Кошелёк', 'tonapi.io', (v, ctx) => tonAccountRows(ctx, v), 'stats'),
+		mk('nfts', 'Подарки Telegram и NFT', 'tonapi.io', (v, ctx) => tonNftRows(ctx, v), 'gallery'),
 		mk('peers', 'С кем были переводы', 'по последним 100 событиям, tonapi.io', (v, ctx) => tonPeerRows(ctx, v), 'peers'),
-		mk('history', 'Операции', 'tonapi.io', (v, ctx) => tonHistoryRows(ctx, v)),
-		mk('tokens', 'Токены', 'tonapi.io', (v, ctx) => tonTokenRows(ctx, v)),
+		mk('history', 'Операции', 'tonapi.io', (v, ctx) => tonHistoryRows(ctx, v), 'timeline'),
+		mk('tokens', 'Токены', 'tonapi.io', (v, ctx) => tonTokenRows(ctx, v), 'tokens'),
 	];
 	if (UTXO[coin]) return [first,
-		mk('account', 'Остаток и обороты', UTXO[coin].api.split('/')[2], (v) => utxoAccountRows(coin, v)),
+		mk('account', 'Остаток и обороты', UTXO[coin].api.split('/')[2], (v) => utxoAccountRows(coin, v), 'stats'),
 		mk('peers', 'С кем были переводы', 'по последним операциям, до 100', (v, ctx) => utxoPeerRows(ctx, coin, v), 'peers'),
-		mk('history', 'Операции', UTXO[coin].api.split('/')[2], (v, ctx) => utxoHistoryRows(ctx, coin, v)),
+		mk('history', 'Операции', UTXO[coin].api.split('/')[2], (v, ctx) => utxoHistoryRows(ctx, coin, v), 'timeline'),
 	];
 	if (coin === 'Ethereum и совместимые сети') return [first,
-		mk('account', 'Адрес в Ethereum', 'eth.blockscout.com', (v) => ethAccountRows(v)),
+		mk('account', 'Адрес в Ethereum', 'eth.blockscout.com', (v) => ethAccountRows(v), 'stats'),
 		mk('peers', 'С кем были переводы', 'по последним 50 операциям', (v, ctx) => ethPeerRows(ctx, v), 'peers'),
-		mk('history', 'Операции', 'eth.blockscout.com', (v, ctx) => ethHistoryRows(ctx, v)),
+		mk('history', 'Операции', 'eth.blockscout.com', (v, ctx) => ethHistoryRows(ctx, v), 'timeline'),
 		mk('tokens', 'Переводы токенов', 'eth.blockscout.com', (v) => ethTokenRows(v)),
 	];
 	if (coin === 'Tron') return [first,
-		mk('account', 'Кошелёк Tron', 'api.trongrid.io', (v) => tronAccountRows(v)),
+		mk('account', 'Кошелёк Tron', 'api.trongrid.io', (v) => tronAccountRows(v), 'stats'),
 		mk('peers', 'С кем были переводы', 'по последним 50 переводам, tronscan', (v, ctx) => tronPeerRows(ctx, v), 'peers'),
-		mk('history', 'Переводы токенов', 'tronscan', (v, ctx) => tronHistoryRows(ctx, v)),
+		mk('history', 'Переводы токенов', 'tronscan', (v, ctx) => tronHistoryRows(ctx, v), 'timeline'),
 	];
 	if (coin === 'Solana') return [first, mk('account', 'Остаток и операции', 'api.mainnet-beta.solana.com', (v) => solanaRows(v))];
 	return [first];
@@ -1403,13 +1410,13 @@ const CHECKS = {
 	email: [
 		check('maildomain', 'Почтовый домен', 'dns.google', (v) => emailDomainRows(v), 'checks'),
 		check('breaches', 'Утечки', 'XposedOrNot: туда уходит адрес', (v) => breachRows(v)),
-		check('gravatar', 'Gravatar', 'gravatar.com: уходит хэш адреса', (v) => gravatarRows(v)),
+		check('gravatar', 'Gravatar', 'gravatar.com: уходит хэш адреса', (v) => gravatarRows(v), 'people'),
 		check('ghmail', 'GitHub', 'поиск GitHub: туда уходит адрес', (v) => githubByEmailRows(v)),
 	],
 	user: [
 		check('accounts', 'Учётные записи', 'открытые API и страницы сайтов', (v) => accountRows(v), 'accounts'),
 		check('byhand', 'Проверить вручную', 'открывается в браузере по нажатию', async (v) => byHandRows(v)),
-		check('ghuser', 'Профиль GitHub', 'api.github.com', (v) => githubProfileRows(v)),
+		check('ghuser', 'Профиль GitHub', 'api.github.com', (v) => githubProfileRows(v), 'people'),
 		check('keybase', 'Подтверждения Keybase', 'keybase.io', (v) => keybaseRows(v)),
 		check('sshkeys', 'SSH-ключи на GitHub', 'github.com', (v) => sshKeyRows(v)),
 	],
@@ -1422,8 +1429,8 @@ const CHECKS = {
 		check('tx', 'Операция', 'blockstream.info, eth.blockscout.com, tonapi.io, tronscan', (v) => txRows(v)),
 	],
 	gift: [
-		check('gift', 'Подарок Telegram', 'открытая страница t.me', (v, ctx) => giftRows(ctx, v)),
-		check('giftowner', 'Аккаунты владельца', 't.me и tonapi.io, только открытые данные', (v, ctx) => giftOwnerRows(ctx, v)),
+		check('gift', 'Подарок Telegram', 'открытая страница t.me', (v, ctx) => giftRows(ctx, v), 'gift'),
+		check('giftowner', 'Аккаунты владельца', 't.me и tonapi.io, только открытые данные', (v, ctx) => giftOwnerRows(ctx, v), 'people'),
 		check('giftlinks', 'Ещё о подарке', 'открывается в браузере по нажатию', async (v) => giftLinkRows(v)),
 	],
 	text: [],
@@ -1468,7 +1475,12 @@ async function deliver(app, dest, data) {
 			await app.vault.create(path, '{}');
 			fresh = true;
 		} else if (!(await app.vault.adapter.exists(path))) throw new Error('доска «' + path + '» не найдена');
-		await window.__bsBoard.append(path, boardCards(data.subject, data.kind, data.sections, when, dest.single), { attach: !fresh && dest.attach, reveal: dest.open, back: dest.back });
+		const cards = boardCards(data.subject, data.kind, data.sections, when, dest.single);
+		if (data.picture && !dest.single && dest.picture !== false) {
+			const img = await pictureData(data.picture).catch(() => null);
+			if (img) Object.assign(cards[0], { img, ratio: 1 });
+		}
+		await window.__bsBoard.append(path, cards, { attach: !fresh && dest.attach, attachTo: !fresh ? dest.attachTo : null, reveal: dest.open, back: dest.back });
 		return path;
 	}
 	let path = dest.target;
@@ -1485,6 +1497,18 @@ async function deliver(app, dest, data) {
 	if (dest.open) await app.workspace.getLeaf('tab').openFile(app.vault.getAbstractFileByPath(path));
 	return path;
 }
+// "saved" with a way to get there
+function savedNotice(app, path) {
+	const n = new Notice('Сохранено: ' + path, 8000), el = n.noticeEl || n.containerEl;
+	if (!el) return;
+	const b = el.createEl('button', { text: 'Открыть', cls: 'bos-notice-open' });
+	b.addEventListener('click', async (e) => {
+		e.stopPropagation(); n.hide();
+		const file = app.vault.getAbstractFileByPath(path);
+		if (file) await app.workspace.getLeaf('tab').openFile(file);
+	});
+}
+
 const destLabel = (d) => (d.to === 'board' ? 'доска ' : 'заметка ') + (d.target ? d.target.replace(/\.(md|board)$/, '') : 'новая в ' + (folderPath(d.folder) || 'корне'));
 
 class SaveModal extends Modal {
@@ -1535,6 +1559,7 @@ class SaveModal extends Modal {
 			if (board) {
 				select(field('Вид'), [['', 'Тема и отдельная карточка на каждый раздел, со связями'], ['1', 'Всё в одной карточке']], dest.single ? '1' : '', (v) => { dest.single = v === '1'; });
 				if (dest.target && window.__bsBoard.selected(dest.target)) toggle(form, 'Соединить с выделенной на этой доске карточкой', dest.attach, (v) => { dest.attach = v; });
+				if (this.data.picture && !dest.single) toggle(form, 'Картинка на главной карточке', dest.picture !== false, (v) => { dest.picture = v; });
 			}
 			toggle(form, 'Открыть после сохранения', dest.open, (v) => { dest.open = v; });
 		};
@@ -1564,7 +1589,7 @@ class SaveModal extends Modal {
 				const path = await deliver(app, dest, Object.assign({}, this.data, { sections }));
 				// the next "same place" goes into the file that was just made
 				await this.plugin.remember(Object.assign({}, dest, { target: path, name: '' }));
-				new Notice('Сохранено: ' + path, 4000);
+				if (dest.open) new Notice('Сохранено: ' + path, 4000); else savedNotice(app, path);
 				this.close(); if (this.done) this.done();
 			} catch (e) { ok.disabled = false; new Notice('Не сохранено: ' + e.message, 6000); }
 		});
@@ -1594,6 +1619,10 @@ function keyFields(plugin, parent, saved) {
 		input.addEventListener('input', () => { values[id] = input.value.trim(); });
 		tool(line, 'lucide-eye', 'Показать или скрыть', () => { input.type = input.type === 'password' ? 'text' : 'password'; });
 	}
+	const pics = parent.createEl('label', { cls: 'bos-check bos-images' }), box = pics.createEl('input', { type: 'checkbox' });
+	box.checked = plugin.data.images !== false;
+	pics.createSpan({ text: 'Показывать картинки (NFT, подарки, аватары). Их серверы увидят ваш IP: fragment.com, tonapi.io, Telegram, GitHub, Gravatar' });
+	box.addEventListener('change', async () => { plugin.data.images = box.checked; await plugin.saveData(plugin.data); });
 	parent.createDiv({ text: 'Ключи лежат без шифрования в data.json расширения внутри хранилища: если оно синхронизируется или раздаётся, они уедут вместе с ним. Каждый ключ отправляется только своему сервису.', cls: 'bos-muted bos-foot' });
 	const foot = parent.createDiv({ cls: 'bos-foot-buttons' });
 	button(foot, 'lucide-check', 'Сохранить ключи', 'mod-cta').addEventListener('click', async () => {
@@ -1613,6 +1642,240 @@ class KeysModal extends Modal {
 		keyFields(this.plugin, this.contentEl, () => this.close());
 	}
 	onClose() { this.contentEl.empty(); }
+}
+
+// ---------------------------------------------------------------- pictures
+// A picture is loaded only from the services the data itself comes from: an address found in somebody's NFT must not
+// make this computer visit a server of the stranger who made it.
+const IMAGE_HOSTS = [/^nft\.fragment\.com$/, /^cache\.tonapi\.io$/, /(^|\.)telesco\.pe$/, /(^|\.)cdn-telegram\.org$/, /^avatars\.githubusercontent\.com$/, /^(www\.|secure\.|\d\.)?gravatar\.com$/];
+function safeImage(url) {
+	if (typeof url !== 'string' || url.length > 2000) return '';
+	let u; try { u = new URL(url); } catch (e) { return ''; }
+	return u.protocol === 'https:' && !u.username && !u.port && IMAGE_HOSTS.some((re) => re.test(u.hostname)) ? u.href : '';
+}
+// what a row carries for the eye only; notes, cards and the API are made of the row's text
+const dress = (r, media) => { r.media = media; return r; };
+const short = (a) => (String(a).length > 20 ? String(a).slice(0, 8) + '…' + String(a).slice(-6) : String(a));
+const letterOf = (s) => ((String(s || '').match(/[\p{L}\p{N}]/u) || ['•'])[0]).toUpperCase();
+const hueOf = (s) => [...String(s)].reduce((n, ch) => (n * 31 + ch.codePointAt(0)) % 360, 7);
+
+// a picture with a coloured letter underneath, which stays when there is no picture or it does not load
+function picture(parent, url, label, cls, view) {
+	const box = parent.createDiv({ cls: 'bos-pic ' + (cls || '') });
+	box.style.setProperty('--hue', String(hueOf(label)));
+	box.createSpan({ text: letterOf(label), cls: 'bos-pic-letter', attr: { 'aria-hidden': 'true' } });
+	const src = view && view.plugin.data.images === false ? '' : safeImage(url);
+	if (src) {
+		const img = box.createEl('img', { attr: { alt: '', referrerpolicy: 'no-referrer', loading: 'lazy', decoding: 'async' } });
+		img.addEventListener('load', () => box.addClass('is-loaded'));
+		img.addEventListener('error', () => img.remove());
+		img.src = src;
+	}
+	return box;
+}
+function checkButton(parent, target, view) {
+	if (target && target !== view.subject) tool(parent, 'lucide-scan-search', 'Проверить ' + target, () => view.lookup(target));
+}
+
+// big numbers first, the rest as a table
+const TILE_NAMES = new Set(['Остаток', 'Получено всего', 'Отправлено всего', 'Операций', 'Состояние', 'Имя ENS', 'Метка обозревателя', 'Создан', 'Последняя активность', 'Последняя операция', 'Токенов TRC-20']);
+function drawStats(body, rows, view) {
+	const tiles = rows.filter((r) => TILE_NAMES.has(r[0])), rest = rows.filter((r) => !TILE_NAMES.has(r[0]));
+	if (tiles.length) {
+		const grid = body.createDiv({ cls: 'bos-stats' });
+		for (const r of tiles) {
+			const t = grid.createDiv({ cls: 'bos-stat' + (r[0] === 'Остаток' ? ' is-main' : '') });
+			t.createDiv({ text: r[0], cls: 'bos-stat-name' });
+			value(t, r[1], 'bos-stat-value');
+		}
+	}
+	if (rest.length) drawRows(body, rest, view);
+}
+
+const GALLERY = [['all', 'Всё'], ['gift', 'Подарки'], ['username', 'Имена'], ['number', 'Номера'], ['other', 'NFT']];
+function drawGallery(body, rows, view) {
+	const items = rows.filter((r) => r.media), notes = rows.filter((r) => !r.media);
+	if (!items.length) { drawRows(body, rows, view); return; }
+	const counts = new Map(); for (const r of items) counts.set(r.media.kind, (counts.get(r.media.kind) || 0) + 1);
+	const bar = body.createDiv({ cls: 'bos-gallery-bar' });
+	const grid = body.createDiv({ cls: 'bos-gallery' });
+	let kind = 'all', query = '', limit = 60;
+	let more = null, search = null;
+	const draw = () => {
+		grid.empty();
+		const list = items.filter((r) => (kind === 'all' || r.media.kind === kind) && (!query || r[1].toLowerCase().includes(query)));
+		for (const r of list.slice(0, limit)) {
+			const m = r.media, tile = grid.createDiv({ cls: 'bos-nft is-' + m.kind + (r[3] ? ' is-' + r[3] : '') });
+			picture(tile, m.img, m.title, 'bos-nft-pic', view);
+			const info = tile.createDiv({ cls: 'bos-nft-info' });
+			info.createDiv({ text: m.title, cls: 'bos-nft-title' });
+			for (const [k, v] of (m.traits || []).slice(0, 3)) { const t = info.createDiv({ cls: 'bos-trait' }); t.createSpan({ text: k }); t.createSpan({ text: v }); }
+			if (!(m.traits || []).length) info.createDiv({ text: m.sub || '', cls: 'bos-muted' });
+			const acts = tile.createDiv({ cls: 'bos-nft-acts' });
+			if (r[2]) link(acts, 'открыть', r[2]);
+			checkButton(acts, m.target, view);
+			tool(acts, 'lucide-copy', 'Скопировать', () => copy(r[1] + (r[2] ? ' ' + r[2] : ''), m.title));
+		}
+		if (!list.length) grid.createDiv({ text: 'Ничего не подходит.', cls: 'bos-muted' });
+		more.style.display = list.length > limit ? '' : 'none';
+		more.setText('Показать ещё ' + Math.min(60, list.length - limit));
+	};
+	if (counts.size > 1) for (const [id, label] of GALLERY) {
+		const n = id === 'all' ? items.length : counts.get(id);
+		if (!n) continue;
+		const b = bar.createEl('button', { text: label + ' ' + n, cls: 'bos-chip is-link' + (id === 'all' ? ' is-on' : ''), attr: { 'data-kind': id } });
+		b.addEventListener('click', () => { kind = id; limit = 60; for (const x of bar.querySelectorAll('button')) x.classList.toggle('is-on', x === b); draw(); });
+	}
+	if (items.length > 12) {
+		search = bar.createEl('input', { type: 'text', cls: 'bos-gallery-filter', attr: { placeholder: 'Название, модель, фон', spellcheck: 'false', 'aria-label': 'Фильтр' } });
+		search.addEventListener('input', () => { query = search.value.trim().toLowerCase(); limit = 60; draw(); });
+	}
+	more = body.createEl('button', { cls: 'bos-chip is-link bos-more' });
+	more.addEventListener('click', () => { limit += 60; draw(); });
+	for (const n of notes) body.createDiv({ text: n[0] + ': ' + n[1], cls: 'bos-muted bos-foot' });
+	draw();
+}
+
+function drawTokens(body, rows, view) {
+	const list = body.createDiv({ cls: 'bos-tokens' });
+	for (const r of rows) {
+		const m = r.media || { title: r[0], amount: r[1] };
+		const line = list.createDiv({ cls: 'bos-token' + (r[3] ? ' is-' + r[3] : '') });
+		picture(line, m.img, m.title, 'is-round', view);
+		const name = line.createDiv({ cls: 'bos-token-name' });
+		name.createDiv({ text: m.title }); if (m.sub) name.createDiv({ text: m.sub, cls: 'bos-muted' });
+		value(line, m.amount || r[1], 'bos-token-amount');
+		if (r[2]) link(line, 'открыть', r[2]);
+	}
+}
+
+// who the wallet dealt with: a bar shows how often, two colours which way
+function drawPeers(body, rows, view) {
+	const peers = rows.filter((r) => r.peer), notes = rows.filter((r) => !r.peer);
+	if (!peers.length) { drawRows(body, rows, view); return; }
+	const most = Math.max(...peers.map((r) => r.peer.inN + r.peer.outN));
+	const list = body.createDiv({ cls: 'bos-people' });
+	for (const r of peers) {
+		const p = r.peer, line = list.createDiv({ cls: 'bos-peer' + (p.scam ? ' is-bad' : '') });
+		picture(line, p.icon, p.name || p.address, 'is-round', view);
+		const mid = line.createDiv({ cls: 'bos-peer-mid' });
+		const head = mid.createDiv({ cls: 'bos-peer-head' });
+		if (p.name) head.createSpan({ text: p.name, cls: 'bos-peer-name' });
+		const a = value(head, short(p.address), 'bos-peer-address'); a.setAttribute('title', p.address); a.onclick = (e) => { e.stopImmediatePropagation(); copy(p.address, 'Адрес'); };
+		if (p.scam) head.createSpan({ text: 'мошеннический по метке обозревателя', cls: 'bos-badge is-bad' });
+		const flow = mid.createDiv({ cls: 'bos-flow' });
+		if (p.inN) flow.createSpan({ text: '↓ ' + p.inN + (p.inAmount ? ' · ' + p.inAmount : ''), cls: 'bos-badge is-in', attr: { title: 'получено от него: раз и сумма' } });
+		if (p.outN) flow.createSpan({ text: '↑ ' + p.outN + (p.outAmount ? ' · ' + p.outAmount : ''), cls: 'bos-badge is-out', attr: { title: 'отправлено ему: раз и сумма' } });
+		const bar = mid.createDiv({ cls: 'bos-meter' });
+		bar.createSpan({ cls: 'is-in' }).style.width = (100 * p.inN) / most + '%';
+		bar.createSpan({ cls: 'is-out' }).style.width = (100 * p.outN) / most + '%';
+		const acts = line.createDiv({ cls: 'bos-peer-acts' });
+		checkButton(acts, p.address, view);
+		if (r[2]) link(acts, 'открыть', r[2]);
+	}
+	for (const n of notes) body.createDiv({ text: n[0] + ': ' + n[1], cls: 'bos-muted bos-foot' });
+	const graph = button(body.createDiv({ cls: 'bos-peer-actions' }), 'lucide-workflow', 'Граф связей на новую доску');
+	if (!boardsReady()) graph.disabled = true;
+	graph.addEventListener('click', async () => { graph.disabled = true; try { await view.graph(rows); } catch (e) { new Notice('Граф не создан: ' + e.message, 6000); } graph.disabled = false; });
+}
+
+function drawTimeline(body, rows, view) {
+	const list = body.createDiv({ cls: 'bos-timeline' });
+	let day = '';
+	for (const r of rows) {
+		const m = r.media;
+		if (!m) { list.createDiv({ text: r[0] + ': ' + r[1], cls: 'bos-muted bos-foot' }); continue; }
+		const date = String(r[0]).slice(0, 10);
+		if (date !== day) { day = date; list.createDiv({ text: date, cls: 'bos-day' }); }
+		const line = list.createDiv({ cls: 'bos-op ' + (m.in ? 'is-in' : 'is-out') + (r[3] ? ' is-' + r[3] : '') });
+		icon(line, m.in ? 'lucide-arrow-down-left' : 'lucide-arrow-up-right', 'bos-op-arrow');
+		const mid = line.createDiv({ cls: 'bos-op-mid' });
+		const head = mid.createDiv({ cls: 'bos-op-head' });
+		value(head, m.amount, 'bos-op-amount');
+		if (m.who) head.createSpan({ text: (m.in ? 'от ' : 'на ') + short(m.who), cls: 'bos-muted', attr: { title: m.who } });
+		if (m.comment) mid.createDiv({ text: m.comment, cls: 'bos-op-comment' });
+		line.createSpan({ text: String(r[0]).slice(11), cls: 'bos-op-time' });
+		const acts = line.createDiv({ cls: 'bos-peer-acts' });
+		checkButton(acts, r.seek, view);
+		if (r[2]) link(acts, 'открыть', r[2]);
+	}
+}
+
+function drawGift(body, rows, view) {
+	const head = rows.find((r) => r.media && r.media.hero);
+	if (!head) { drawRows(body, rows, view); return; }
+	const wrap = body.createDiv({ cls: 'bos-gift' });
+	picture(wrap, head.media.hero, head[1], 'bos-gift-pic', view);
+	const side = wrap.createDiv({ cls: 'bos-gift-side' });
+	side.createDiv({ text: head[1], cls: 'bos-gift-title' });
+	drawRows(side, rows.filter((r) => r !== head), view);
+	if (head[2]) link(side, 'открыть страницу подарка', head[2]);
+}
+
+// accounts of a person or a wallet: a face for the profile, names as chips, the rest as a table
+function drawPeople(body, rows, view) {
+	const face = rows.find((r) => r.media && r.media.avatar !== undefined);
+	if (face) {
+		const card = body.createDiv({ cls: 'bos-profile' });
+		picture(card, face.media.avatar, face.media.title || face[1], 'is-round is-large', view);
+		const t = card.createDiv();
+		t.createDiv({ text: face.media.title || face[1], cls: 'bos-profile-name' });
+		if (face.media.about) t.createDiv({ text: face.media.about, cls: 'bos-muted' });
+	}
+	const names = rows.filter((r) => r[0] === 'Аккаунт Telegram' && r.seek);
+	if (names.length) {
+		body.createDiv({ text: names.length > 1 ? 'Имена Telegram: ' + names.length : 'Имя Telegram', cls: 'bos-sub' });
+		const grid = body.createDiv({ cls: 'bos-handles' });
+		for (const r of names) {
+			const chip = grid.createDiv({ cls: 'bos-handle' });
+			const how = r[1].split(' · ').slice(1).join(' · ');
+			const open = chip.createEl('button', { text: r.seek, cls: 'bos-handle-name', attr: { title: (how ? how + '. ' : '') + 'Проверить этот ник' } });
+			open.addEventListener('click', () => view.lookup(r.seek));
+			if (r[2]) link(chip, 't.me', r[2]);
+		}
+		const how = [...new Set(names.map((r) => r[1].split(' · ').slice(1).join(' · ')).filter(Boolean))];
+		if (how.length) body.createDiv({ text: 'Откуда известны: ' + how.join('; '), cls: 'bos-muted bos-foot' });
+	}
+	const rest = rows.filter((r) => r !== face && !names.includes(r));
+	if (rest.length) drawRows(body, rest, view);
+}
+
+// the picture that stands for the whole result: in the header and, if asked, on the board
+function pictureOf(rows) {
+	for (const r of rows) if (r.media && (r.media.hero || r.media.avatar)) return safeImage(r.media.hero || r.media.avatar);
+	// a wallet has no face of its own: the first gift on it stands in
+	for (const r of rows) if (r.media && r.media.kind === 'gift' && safeImage(r.media.img)) return safeImage(r.media.img);
+	return '';
+}
+async function pictureData(url) {
+	const src = safeImage(url);
+	if (!src) return null;
+	const r = await requestUrl({ url: src, throw: false });
+	const type = String((r.headers && (r.headers['content-type'] || r.headers['Content-Type'])) || '').split(';')[0].trim().toLowerCase();
+	if (r.status !== 200 || !/^image\/(png|jpeg|webp|gif)$/.test(type) || !r.arrayBuffer || r.arrayBuffer.byteLength > 1100000) return null;
+	const bytes = new Uint8Array(r.arrayBuffer);
+	let text = ''; for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+	return 'data:' + type + ';base64,' + btoa(text);
+}
+
+// ---------------------------------------------------------------- what in a text can be looked up
+const FINDABLE = new Set(['domain', 'ip', 'email', 'crypto', 'tx', 'gift', 'phone', 'user']);
+function targetsIn(text) {
+	const out = new Map();
+	const add = (raw) => {
+		const s = raw.replace(/^[.:!?*_~#>-]+|[.:!?*_~]+$/g, '');
+		if (!s) return;
+		const f = detect(s);
+		if (!FINDABLE.has(f.type) || (f.type === 'user' && s[0] !== '@') || (f.type === 'ip' && isLocalIp(f.value))) return;
+		// "т.д." and the like are not sites
+		if (f.type === 'domain' && !/\.([a-z]{2,24}|xn--[a-z0-9-]+)$/i.test(f.value)) return;
+		const shown = f.type === 'user' ? '@' + f.value : f.type === 'gift' ? 't.me/nft/' + f.value : f.value;
+		if (!out.has(shown)) out.set(shown, { type: f.type, value: shown });
+	};
+	const source = String(text || '').slice(0, 20000);
+	for (const m of source.match(/\+\d[\d ()-]{7,18}\d/g) || []) add(m);
+	for (const word of source.split(/[\s,;()<>[\]{}"'`|«»]+/)) { if (out.size >= 15) break; if (word.length > 2 && word[0] !== '+') add(word); }
+	return [...out.values()].slice(0, 15);
 }
 
 // ---------------------------------------------------------------- the tab
@@ -1721,15 +1984,7 @@ function drawNames(body, rows, view) {
 	for (const n of notes) body.createDiv({ text: n[0] + ': ' + n[1], cls: 'bos-muted bos-foot' });
 	if (filter) filter.addEventListener('input', () => { const q = filter.value.trim().toLowerCase(); cells.forEach((c, i) => { c.style.display = !q || names[i][1].includes(q) ? '' : 'none'; }); });
 }
-function drawPeers(body, rows, view) {
-	body.addClass('bos-peers');
-	drawRows(body, rows, view);
-	if (!rows.some((r) => r.peer)) return;
-	const graph = button(body.createDiv({ cls: 'bos-peer-actions' }), 'lucide-workflow', 'Граф связей на новую доску');
-	if (!boardsReady()) graph.disabled = true;
-	graph.addEventListener('click', async () => { graph.disabled = true; try { await view.graph(rows); } catch (e) { new Notice('Граф не создан: ' + e.message, 6000); } graph.disabled = false; });
-}
-const DRAW = { checks: drawChecks, accounts: drawAccounts, names: drawNames, peers: drawPeers };
+const DRAW = { checks: drawChecks, accounts: drawAccounts, names: drawNames, peers: drawPeers, stats: drawStats, gallery: drawGallery, tokens: drawTokens, timeline: drawTimeline, gift: drawGift, people: drawPeople };
 
 class OsintView extends ItemView {
 	constructor(leaf, plugin) { super(leaf); this.plugin = plugin; }
@@ -1759,6 +2014,16 @@ class OsintView extends ItemView {
 		this.picker.addEventListener('change', () => { const f = this.picker.files[0]; this.picker.value = ''; if (f) this.photo(f); });
 		el.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
 		el.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) this.photo(f); });
+		this.scroll.addEventListener('scroll', () => {
+			if (this.spy) return;
+			this.spy = requestAnimationFrame(() => {
+				this.spy = 0;
+				const line = this.scroll.getBoundingClientRect().top + 90;
+				let here = null;
+				for (const c of this.cardList || []) if (c.el.getBoundingClientRect().top <= line) here = c;
+				for (const c of this.cardList || []) c.jump.toggleClass('is-here', c === here);
+			});
+		}, { passive: true });
 		this.home();
 	}
 
@@ -1772,18 +2037,29 @@ class OsintView extends ItemView {
 	// the first screen: what can be typed here, and what was looked up since the tab was opened (kept nowhere)
 	home() {
 		this.run++; this.trail = []; this.current = ''; this.out.empty();
-		const tiles = this.out.createDiv({ cls: 'bos-tiles' });
-		for (const [key, k] of Object.entries(KINDS)) {
-			const t = tiles.createEl('button', { cls: 'bos-tile' });
-			icon(t, k.icon);
-			t.createDiv({ text: k.label, cls: 'bos-tile-name' });
-			t.createDiv({ text: k.what, cls: 'bos-muted' });
-			t.createDiv({ text: k.example, cls: 'bos-example' });
-			t.addEventListener('click', () => {
-				if (key === 'photo') { this.picker.click(); return; }
-				this.input.setAttribute('placeholder', 'Например: ' + k.example);
-				this.input.focus();
-			});
+		const quick = this.out.createDiv({ cls: 'bos-quick' });
+		button(quick, 'lucide-clipboard-paste', 'Взять из буфера и найти').addEventListener('click', async () => {
+			let text = ''; try { text = (await navigator.clipboard.readText()).trim(); } catch (e) { /* no access */ }
+			if (!text || text.length > 300 || /\n/.test(text)) { new Notice('В буфере нет одной строки, которую можно проверить'); return; }
+			this.lookup(text);
+		});
+		for (const [title, keys] of [['Блокчейн и Telegram', ['crypto', 'gift', 'tx']], ['Люди и контакты', ['user', 'email', 'phone']], ['Сайты и сети', ['domain', 'ip']], ['Прочее', ['text', 'photo']]]) {
+			const group = this.out.createDiv({ cls: 'bos-group' });
+			group.createDiv({ text: title, cls: 'bos-group-title' });
+			const tiles = group.createDiv({ cls: 'bos-tiles' });
+			for (const key of keys) {
+				const k = KINDS[key], t = tiles.createEl('button', { cls: 'bos-tile is-' + key });
+				icon(t, k.icon);
+				const words = t.createDiv({ cls: 'bos-tile-words' });
+				words.createDiv({ text: k.label, cls: 'bos-tile-name' });
+				words.createDiv({ text: k.what, cls: 'bos-muted' });
+				words.createDiv({ text: k.example, cls: 'bos-example' });
+				t.addEventListener('click', () => {
+					if (key === 'photo') { this.picker.click(); return; }
+					this.input.setAttribute('placeholder', 'Например: ' + k.example);
+					this.input.focus();
+				});
+			}
 		}
 		if (this.recent.length) {
 			const line = this.out.createDiv({ cls: 'bos-absent' });
@@ -1792,20 +2068,22 @@ class OsintView extends ItemView {
 		}
 	}
 
-	lookup(text) { this.input.value = text; this.search(); }
+	// following something that was found keeps the card it all started from
+	lookup(text) { this.input.value = text; this.search(false, true); }
 	back() {
 		const prev = this.trail.pop();
 		if (prev === undefined) { this.input.value = ''; this.showKind(); this.home(); return; }
-		this.input.value = prev; this.search(true);
+		this.input.value = prev; this.search(true, true);
 	}
 
 	start(subject, type) {
-		this.run++; this.subject = subject; this.type = type; this.sections = new Map(); this.total = 0; this.done = 0; this.onlyIssues = false; this.cardList = [];
+		this.run++; this.subject = subject; this.type = type; this.sections = new Map(); this.total = 0; this.done = 0; this.onlyIssues = false; this.cardList = []; this.picture = ''; this.back2board = null;
 		this.ctx = { keys: this.plugin.data.keys };
 		this.out.empty(); this.scroll.scrollTop = 0;
 		const head = this.out.createDiv({ cls: 'bos-subject' });
 		tool(head, 'lucide-arrow-left', 'Назад', () => this.back());
-		icon(head, KINDS[type].icon, 'bos-subject-icon');
+		this.face = head.createDiv({ cls: 'bos-subject-face' });
+		icon(this.face, KINDS[type].icon, 'bos-subject-icon');
 		const t = head.createDiv({ cls: 'bos-subject-text' });
 		value(t, subject, 'bos-name');
 		this.state = t.createDiv({ cls: 'bos-muted' });
@@ -1816,12 +2094,21 @@ class OsintView extends ItemView {
 		this.save.disabled = true; this.quick.disabled = true;
 		this.save.addEventListener('click', () => this.saveDialog());
 		this.showQuick();
-		const bar = this.out.createDiv({ cls: 'bos-bar' });
-		this.tabs = bar.createDiv({ cls: 'bos-jump' });
+		this.showOrigin();
+		const split = this.out.createDiv({ cls: 'bos-split' });
+		const bar = split.createDiv({ cls: 'bos-bar' });
 		this.issues = bar.createEl('button', { cls: 'bos-chip is-link bos-issues' });
 		this.issues.hide();
 		this.issues.addEventListener('click', () => { this.onlyIssues = !this.onlyIssues; this.applyIssues(); });
-		this.cards = this.out.createDiv({ cls: 'bos-cards' });
+		this.tabs = bar.createDiv({ cls: 'bos-jump' });
+		const tools = bar.createDiv({ cls: 'bos-bar-tools' });
+		const foldAll = button(tools, 'lucide-chevrons-down-up', 'Свернуть всё');
+		foldAll.addEventListener('click', () => {
+			const fold = this.cardList.some((c) => !c.el.classList.contains('is-folded'));
+			for (const c of this.cardList) { c.el.classList.toggle('is-folded', fold); const f = c.el.querySelector('.bos-fold'); if (f) f.setAttribute('aria-expanded', String(!fold)); }
+			foldAll.querySelector('span:last-child').setText(fold ? 'Развернуть всё' : 'Свернуть всё');
+		});
+		this.cards = split.createDiv({ cls: 'bos-cards' });
 		this.progress();
 		return this.run;
 	}
@@ -1840,12 +2127,34 @@ class OsintView extends ItemView {
 		await window.__bsBoard.append(path, graphCards(this.subject, rows, when), {});
 	}
 
-	data(sections) { return { subject: this.subject, kind: KINDS[this.type].label, sections: sections || [...this.sections.values()].filter((s) => s.ready) }; }
+	// opened from a card on a board: the result can go back to it in one press
+	showOrigin() {
+		const o = this.origin;
+		if (!o || !boardsReady() || !this.app.vault.getAbstractFileByPath(o.path)) return;
+		const line = this.out.createDiv({ cls: 'bos-origin' });
+		icon(line, 'lucide-layout-dashboard');
+		line.createSpan({ text: 'Из карточки на доске «' + o.path.replace(/\.board$/, '').split('/').pop() + '»' });
+		this.back2board = button(line, 'lucide-corner-up-left', 'Вернуть результат к карточке', 'mod-cta');
+		this.back2board.disabled = true;
+		this.back2board.addEventListener('click', async () => {
+			const d = this.data();
+			if (!d.sections.length) return;
+			this.back2board.disabled = true;
+			try { await deliver(this.app, { to: 'board', target: o.path, attachTo: o.id, open: true, folder: '', single: false }, d); } catch (e) { new Notice('Не добавлено: ' + e.message, 6000); }
+			this.back2board.disabled = false;
+		});
+		tool(line, 'lucide-x', 'Забыть эту карточку', () => { this.origin = null; line.remove(); this.back2board = null; });
+	}
+
+	data(sections) {
+		const list = sections || [...this.sections.values()].filter((s) => s.ready);
+		return { subject: this.subject, kind: KINDS[this.type].label, sections: list, picture: this.picture || '' };
+	}
 	saveDialog(sections) { const d = this.data(sections); if (d.sections.length) new SaveModal(this.plugin, d, () => this.showQuick()).open(); }
 	async saveSame(sections) {
 		const last = this.plugin.data.last, d = this.data(sections);
 		if (!last || !d.sections.length) return;
-		try { const path = await deliver(this.app, Object.assign({}, last, { open: false, back: this.leaf }), d); new Notice('Сохранено: ' + path, 3000); } catch (e) { new Notice('Не сохранено: ' + e.message, 6000); }
+		try { const path = await deliver(this.app, Object.assign({}, last, { open: false, back: this.leaf }), d); savedNotice(this.app, path); } catch (e) { new Notice('Не сохранено: ' + e.message, 6000); }
 	}
 
 	progress() {
@@ -1916,12 +2225,21 @@ class OsintView extends ItemView {
 				card.count.setText(String(found));
 				tool(card.tools, 'lucide-copy', 'Скопировать всё', () => copy(rowsText(rows), title));
 				(DRAW[draw] || drawRows)(card.body, rows, this);
+				if (!this.picture && this.plugin.data.images !== false) this.showFace(pictureOf(rows));
 			}
 			tool(card.tools, 'lucide-save', 'Сохранить только этот раздел', () => this.saveDialog([data]));
 			this.save.disabled = false; this.quick.disabled = false;
+			if (this.back2board) this.back2board.disabled = false;
 			return true;
 		};
 		if (await load()) { this.done++; this.progress(); }
+	}
+
+	showFace(url) {
+		if (!url) return;
+		this.picture = url;
+		this.face.empty();
+		picture(this.face, url, this.subject, 'bos-face', this);
 	}
 
 	runCheck(run, c, v, before) { return this.section(run, c.title, c.source, () => c.run(v, this.ctx), c.draw, before); }
@@ -1957,9 +2275,11 @@ class OsintView extends ItemView {
 		}
 	}
 
-	search(goingBack) {
+	search(goingBack, following) {
 		const raw = this.input.value.trim(), found = detect(raw), type = found.type, v = found.value;
 		if (type === 'empty') return;
+		// a new search typed by hand has nothing to do with that card any more
+		if (!following) this.origin = null;
 		if (!goingBack && this.current && this.current !== raw) this.trail.push(this.current);
 		this.current = raw;
 		this.recent = [raw, ...this.recent.filter((x) => x !== raw)].slice(0, 10);
@@ -2031,10 +2351,16 @@ function registerApi(plugin) {
 class OsintPlugin extends Plugin {
 	async onload() {
 		const saved = (await this.loadData()) || {};
-		this.data = { keys: Object.assign({}, saved.keys), last: saved.last || null };
+		this.data = { keys: Object.assign({}, saved.keys), last: saved.last || null, images: saved.images !== false };
 		Object.assign(KEYS, this.data.keys);
 		this.registerView(VIEW, (leaf) => new OsintView(leaf, this));
 		registerApi(this);
+		// "check in OSINT" on a selected board card that holds something to look up
+		if (window.__bsBoardActions) this.register(window.__bsBoardActions.register(VIEW, {
+			id: 'check', title: 'Проверить в OSINT', icon: 'lucide-radar',
+			when: (texts) => texts.length <= 20 && targetsIn(texts.join('\n')).length > 0,
+			run: (at) => this.checkCard(at),
+		}));
 		this.addRibbonIcon('lucide-radar', 'OSINT', () => this.open());
 		this.addCommand({ id: 'open', name: 'Открыть', callback: () => this.open() });
 		this.addCommand({ id: 'selection', name: 'Проверить выделенный текст', editorCallback: (editor) => this.check(editor.getSelection()) });
@@ -2069,14 +2395,24 @@ class OsintPlugin extends Plugin {
 		return leaf.view;
 	}
 
+	// one address in the card is looked up at once, several are offered in a menu
+	checkCard({ path, ids, texts, event }) {
+		const found = targetsIn(texts.join('\n'));
+		const go = (value) => this.check(value, ids.length === 1 ? { path, id: ids[0] } : null);
+		if (found.length === 1) { go(found[0].value); return; }
+		const menu = new Menu();
+		for (const t of found) menu.addItem((i) => i.setTitle(KINDS[t.type].label + ': ' + short(t.value)).setIcon(KINDS[t.type].icon).onClick(() => go(t.value)));
+		menu.showAtMouseEvent(event);
+	}
+
 	// the text is put into the search line and looked up
-	async check(text) {
+	async check(text, origin) {
 		const s = String(text || '').trim();
 		if (!s) { new Notice('Сначала выделите то, что нужно проверить'); return; }
 		const view = await this.open();
-		if (view && view.lookup) view.lookup(s);
+		if (view && view.lookup) { view.origin = origin || null; view.lookup(s); }
 	}
 }
 
 module.exports = OsintPlugin;
-module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };
+module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };

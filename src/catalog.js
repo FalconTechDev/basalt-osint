@@ -45,13 +45,13 @@ const CHECKS = {
 	email: [
 		check('maildomain', 'Почтовый домен', 'dns.google', (v) => emailDomainRows(v), 'checks'),
 		check('breaches', 'Утечки', 'XposedOrNot: туда уходит адрес', (v) => breachRows(v)),
-		check('gravatar', 'Gravatar', 'gravatar.com: уходит хэш адреса', (v) => gravatarRows(v)),
+		check('gravatar', 'Gravatar', 'gravatar.com: уходит хэш адреса', (v) => gravatarRows(v), 'people'),
 		check('ghmail', 'GitHub', 'поиск GitHub: туда уходит адрес', (v) => githubByEmailRows(v)),
 	],
 	user: [
 		check('accounts', 'Учётные записи', 'открытые API и страницы сайтов', (v) => accountRows(v), 'accounts'),
 		check('byhand', 'Проверить вручную', 'открывается в браузере по нажатию', async (v) => byHandRows(v)),
-		check('ghuser', 'Профиль GitHub', 'api.github.com', (v) => githubProfileRows(v)),
+		check('ghuser', 'Профиль GitHub', 'api.github.com', (v) => githubProfileRows(v), 'people'),
 		check('keybase', 'Подтверждения Keybase', 'keybase.io', (v) => keybaseRows(v)),
 		check('sshkeys', 'SSH-ключи на GitHub', 'github.com', (v) => sshKeyRows(v)),
 	],
@@ -64,8 +64,8 @@ const CHECKS = {
 		check('tx', 'Операция', 'blockstream.info, eth.blockscout.com, tonapi.io, tronscan', (v) => txRows(v)),
 	],
 	gift: [
-		check('gift', 'Подарок Telegram', 'открытая страница t.me', (v, ctx) => giftRows(ctx, v)),
-		check('giftowner', 'Аккаунты владельца', 't.me и tonapi.io, только открытые данные', (v, ctx) => giftOwnerRows(ctx, v)),
+		check('gift', 'Подарок Telegram', 'открытая страница t.me', (v, ctx) => giftRows(ctx, v), 'gift'),
+		check('giftowner', 'Аккаунты владельца', 't.me и tonapi.io, только открытые данные', (v, ctx) => giftOwnerRows(ctx, v), 'people'),
 		check('giftlinks', 'Ещё о подарке', 'открывается в браузере по нажатию', async (v) => giftLinkRows(v)),
 	],
 	text: [],

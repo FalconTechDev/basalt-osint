@@ -35,7 +35,12 @@ async function deliver(app, dest, data) {
 			await app.vault.create(path, '{}');
 			fresh = true;
 		} else if (!(await app.vault.adapter.exists(path))) throw new Error('доска «' + path + '» не найдена');
-		await window.__bsBoard.append(path, boardCards(data.subject, data.kind, data.sections, when, dest.single), { attach: !fresh && dest.attach, reveal: dest.open, back: dest.back });
+		const cards = boardCards(data.subject, data.kind, data.sections, when, dest.single);
+		if (data.picture && !dest.single && dest.picture !== false) {
+			const img = await pictureData(data.picture).catch(() => null);
+			if (img) Object.assign(cards[0], { img, ratio: 1 });
+		}
+		await window.__bsBoard.append(path, cards, { attach: !fresh && dest.attach, attachTo: !fresh ? dest.attachTo : null, reveal: dest.open, back: dest.back });
 		return path;
 	}
 	let path = dest.target;
@@ -52,6 +57,18 @@ async function deliver(app, dest, data) {
 	if (dest.open) await app.workspace.getLeaf('tab').openFile(app.vault.getAbstractFileByPath(path));
 	return path;
 }
+// "saved" with a way to get there
+function savedNotice(app, path) {
+	const n = new Notice('Сохранено: ' + path, 8000), el = n.noticeEl || n.containerEl;
+	if (!el) return;
+	const b = el.createEl('button', { text: 'Открыть', cls: 'bos-notice-open' });
+	b.addEventListener('click', async (e) => {
+		e.stopPropagation(); n.hide();
+		const file = app.vault.getAbstractFileByPath(path);
+		if (file) await app.workspace.getLeaf('tab').openFile(file);
+	});
+}
+
 const destLabel = (d) => (d.to === 'board' ? 'доска ' : 'заметка ') + (d.target ? d.target.replace(/\.(md|board)$/, '') : 'новая в ' + (folderPath(d.folder) || 'корне'));
 
 class SaveModal extends Modal {
@@ -102,6 +119,7 @@ class SaveModal extends Modal {
 			if (board) {
 				select(field('Вид'), [['', 'Тема и отдельная карточка на каждый раздел, со связями'], ['1', 'Всё в одной карточке']], dest.single ? '1' : '', (v) => { dest.single = v === '1'; });
 				if (dest.target && window.__bsBoard.selected(dest.target)) toggle(form, 'Соединить с выделенной на этой доске карточкой', dest.attach, (v) => { dest.attach = v; });
+				if (this.data.picture && !dest.single) toggle(form, 'Картинка на главной карточке', dest.picture !== false, (v) => { dest.picture = v; });
 			}
 			toggle(form, 'Открыть после сохранения', dest.open, (v) => { dest.open = v; });
 		};
@@ -131,7 +149,7 @@ class SaveModal extends Modal {
 				const path = await deliver(app, dest, Object.assign({}, this.data, { sections }));
 				// the next "same place" goes into the file that was just made
 				await this.plugin.remember(Object.assign({}, dest, { target: path, name: '' }));
-				new Notice('Сохранено: ' + path, 4000);
+				if (dest.open) new Notice('Сохранено: ' + path, 4000); else savedNotice(app, path);
 				this.close(); if (this.done) this.done();
 			} catch (e) { ok.disabled = false; new Notice('Не сохранено: ' + e.message, 6000); }
 		});
@@ -161,6 +179,10 @@ function keyFields(plugin, parent, saved) {
 		input.addEventListener('input', () => { values[id] = input.value.trim(); });
 		tool(line, 'lucide-eye', 'Показать или скрыть', () => { input.type = input.type === 'password' ? 'text' : 'password'; });
 	}
+	const pics = parent.createEl('label', { cls: 'bos-check bos-images' }), box = pics.createEl('input', { type: 'checkbox' });
+	box.checked = plugin.data.images !== false;
+	pics.createSpan({ text: 'Показывать картинки (NFT, подарки, аватары). Их серверы увидят ваш IP: fragment.com, tonapi.io, Telegram, GitHub, Gravatar' });
+	box.addEventListener('change', async () => { plugin.data.images = box.checked; await plugin.saveData(plugin.data); });
 	parent.createDiv({ text: 'Ключи лежат без шифрования в data.json расширения внутри хранилища: если оно синхронизируется или раздаётся, они уедут вместе с ним. Каждый ключ отправляется только своему сервису.', cls: 'bos-muted bos-foot' });
 	const foot = parent.createDiv({ cls: 'bos-foot-buttons' });
 	button(foot, 'lucide-check', 'Сохранить ключи', 'mod-cta').addEventListener('click', async () => {

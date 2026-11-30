@@ -83,7 +83,7 @@ function boardCards(subject, kind, sections, when, single) {
 	const cards = [{ text: '## ' + code(subject) + '\n\n' + kind + ' · ' + when, w: 300, color: '#c98b59' }];
 	for (const s of sections) {
 		const worst = s.rows.some((r) => r[3] === 'bad') ? '#e5484d' : s.rows.some((r) => r[3] === 'warn') ? '#d6b43c' : '';
-		const rows = s.rows.length > 40 ? s.rows.slice(0, 40).concat([['Ещё', (s.rows.length - 40) + ' строк, полный список сохраняется в заметку']]) : s.rows;
+		const rows = s.rows.length > 14 ? s.rows.slice(0, 14).concat([['Ещё', 'строк: ' + (s.rows.length - 14) + '. Полный список сохраняется в заметку или «всё в одной карточке»']]) : s.rows;
 		cards.push({ text: sectionMarkdown(Object.assign({}, s, { rows }), '###'), w: 380, color: worst, parent: 0 });
 	}
 	return cards;

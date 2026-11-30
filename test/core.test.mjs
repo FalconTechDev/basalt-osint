@@ -243,3 +243,14 @@ test('a plain row carries no jump target of its own', () => {
   const [r] = core.phoneRows('+79000000000');
   assert.equal(r.seek, undefined);
 });
+
+test('pictures load only from the services the data comes from', () => {
+  for (const u of ['https://nft.fragment.com/gift/x-1.webp', 'https://cache.tonapi.io/imgproxy/a', 'https://cdn4.telesco.pe/file/a.jpg', 'https://avatars.githubusercontent.com/u/1']) assert.ok(core.safeImage(u), u);
+  for (const u of ['http://nft.fragment.com/a', 'https://evil.test/a.png', 'https://nft.fragment.com.evil.test/a', 'https://eviltelesco.pe/a', 'https://user@nft.fragment.com/a', 'https://nft.fragment.com:8443/a', 'data:image/png;base64,AA', 'javascript:alert(1)', '', null]) assert.equal(core.safeImage(u), '', String(u));
+});
+
+test('what in a board card can be looked up', () => {
+  const text = '## Заметка и т.д.\n`8.8.8.8`, сайт https://github.com/a/b и почта name@example.com.\nтел +7 900 000-00-00, @octocat, файл Отчёт.md, локальный 192.168.0.1\nt.me/nft/PlushPepe-1 и просто слово';
+  assert.deepEqual(core.targetsIn(text).map((t) => t.value).sort(), ['+79000000000', '8.8.8.8', '@octocat', 'github.com', 'name@example.com', 't.me/nft/PlushPepe-1'].sort());
+  assert.deepEqual(core.targetsIn('обычный текст без адресов, напр. вот'), []);
+});

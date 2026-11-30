@@ -19,6 +19,7 @@ function tally(moves) {
 		let p = by.get(m.peer);
 		if (!p) by.set(m.peer, (p = { peer: m.peer, name: '', inN: 0, outN: 0, inSum: 0n, outSum: 0n, scam: false }));
 		if (m.name) p.name = m.name;
+		if (m.icon) p.icon = m.icon;
 		if (m.scam) p.scam = true;
 		if (m.in) { p.inN++; p.inSum += m.amount; } else { p.outN++; p.outSum += m.amount; }
 	}
@@ -30,7 +31,7 @@ function peerRows(moves, decimals, symbol, link) {
 		if (p.inN) parts.push('получено от него: ' + p.inN + ' раз, ' + units(p.inSum, decimals) + ' ' + symbol);
 		if (p.outN) parts.push('отправлено ему: ' + p.outN + ' раз, ' + units(p.outSum, decimals) + ' ' + symbol);
 		const r = row(p.peer, (p.name ? p.name + ' · ' : '') + parts.join('; ') + (p.scam ? ' · помечен обозревателем как мошеннический' : ''), link(p.peer), p.scam ? 'bad' : undefined);
-		r.peer = { address: p.peer, name: p.name, scam: p.scam, text: parts.join('; ') };
+		r.peer = { address: p.peer, name: p.name, scam: p.scam, text: parts.join('; '), icon: p.icon, inN: p.inN, outN: p.outN, inAmount: p.inSum ? units(p.inSum, decimals) + ' ' + symbol : '', outAmount: p.outSum ? units(p.outSum, decimals) + ' ' + symbol : '' };
 		return r;
 	});
 }
@@ -105,7 +106,8 @@ async function tonTokenRows(ctx, v) {
 	const j = tonOk(await tonGet('accounts/' + enc(await tonAddress(ctx, v)) + '/jettons'));
 	return (j.balances || []).filter((b) => b.balance !== '0').slice(0, 100).map((b) => {
 		const t = b.jetton || {}, doubt = t.verification === 'blacklist';
-		return row(clip(t.symbol || t.name || '?', 24), units(b.balance, t.decimals === undefined ? 9 : t.decimals) + ' · ' + clip(t.name, 60) + (doubt ? ' · в чёрном списке' : t.verification === 'whitelist' ? ' · проверенный' : ''), tonLink(t.address), doubt ? 'bad' : undefined);
+		const amount = units(b.balance, t.decimals === undefined ? 9 : t.decimals), marks = doubt ? ' · в чёрном списке' : t.verification === 'whitelist' ? ' · проверенный' : '';
+		return dress(row(clip(t.symbol || t.name || '?', 24), amount + ' · ' + clip(t.name, 60) + marks, tonLink(t.address), doubt ? 'bad' : undefined), { img: t.image, title: clip(t.symbol || t.name || '?', 24), sub: clip(t.name, 60) + marks, amount });
 	});
 }
 
@@ -126,7 +128,10 @@ function nftRows(items) {
 		const meta = it.metadata || {}, name = clip(meta.name || it.dns || 'без названия', 80), col = (it.collection && it.collection.name) || '';
 		const doubt = it.trust === 'blacklist';
 		const text = name + (kind === 'gift' ? ' · ' + traits(meta) : kind === 'other' && col ? ' · коллекция ' + clip(col, 50) : '') + (it.sale ? ' · выставлен на продажу' : '') + (doubt ? ' · в чёрном списке (часто это рекламная рассылка)' : '');
-		return row(label[kind], text, kind === 'gift' ? 'https://t.me/nft/' + giftSlug(meta.name) : tonLink(it.address), doubt ? 'warn' : undefined);
+		const preview = (it.previews || []).find((p) => p.resolution === '500x500') || (it.previews || [])[1];
+		const handle = kind === 'username' ? '@' + String(meta.name || it.dns || '').replace(/^@/, '').replace(/\.t\.me$/i, '') : '';
+		return dress(row(label[kind], text, kind === 'gift' ? 'https://t.me/nft/' + giftSlug(meta.name) : tonLink(it.address), doubt ? 'warn' : undefined),
+			{ kind, img: (preview && preview.url) || meta.image, title: name, sub: kind === 'other' ? clip(col, 40) : label[kind], traits: kind === 'gift' ? (meta.attributes || []).map((x) => [String(x.trait_type), String(x.value)]) : [], target: kind === 'gift' ? 't.me/nft/' + giftSlug(meta.name) : /^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(handle) ? handle : '' });
 	});
 }
 async function tonNftRows(ctx, v) {
@@ -156,17 +161,17 @@ function tonMoves(me, events) {
 		if (!from || !to || act.status === 'failed') continue;
 		const incoming = to.address === me, other = incoming ? from : to;
 		if (other.address === me) continue;
-		moves.push({ time: e.timestamp, type: act.type, in: incoming, peer: tonFriendly(other.address), name: other.name || '', scam: !!(other.is_scam || e.is_scam), amount: act.type === 'TonTransfer' ? BigInt(body.amount || 0) : 0n, jetton: act.type === 'JettonTransfer' && body.jetton ? units(body.amount || 0, body.jetton.decimals === undefined ? 9 : body.jetton.decimals) + ' ' + clip(body.jetton.symbol, 16) : '', item: act.type === 'NftItemTransfer' ? tonFriendly(body.nft) : '', comment: body.comment || '' });
+		moves.push({ time: e.timestamp, type: act.type, in: incoming, peer: tonFriendly(other.address), name: other.name || '', icon: other.icon || '', scam: !!(other.is_scam || e.is_scam), amount: act.type === 'TonTransfer' ? BigInt(body.amount || 0) : 0n, jetton: act.type === 'JettonTransfer' && body.jetton ? units(body.amount || 0, body.jetton.decimals === undefined ? 9 : body.jetton.decimals) + ' ' + clip(body.jetton.symbol, 16) : '', item: act.type === 'NftItemTransfer' ? tonFriendly(body.nft) : '', comment: body.comment || '' });
 	}
 	return moves;
 }
 async function tonHistoryRows(ctx, v) {
 	const { me, events } = await tonEvents(ctx, v);
 	return tonMoves(me, events).slice(0, 80).map((m) => {
-		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + m.item : m.type);
+		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + short(m.item) : m.type);
 		const r = row(day(m.time), (m.in ? '← получено ' : '→ отправлено ') + what + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.comment ? ' · «' + clip(m.comment, 90) + '»' : ''), tonLink(m.peer), m.scam ? 'warn' : undefined);
 		r.seek = m.peer;
-		return r;
+		return dress(r, { in: m.in, amount: what, who: m.name || m.peer, comment: clip(m.comment, 140) });
 	});
 }
 async function tonPeerRows(ctx, v) {
@@ -189,7 +194,7 @@ function giftPage(html, slug) {
 		if (address) r.seek = address;
 		rows.push(r);
 	}
-	return rows.length ? [row('Подарок', plain(title || slug), 'https://t.me/nft/' + slug), ...rows] : [];
+	return rows.length ? [dress(row('Подарок', plain(title || slug), 'https://t.me/nft/' + slug), { hero: 'https://nft.fragment.com/gift/' + enc(slug.toLowerCase()) + '.webp' }), ...rows] : [];
 }
 // the page is fetched once for both cards
 function giftRows(ctx, slug) {
@@ -215,7 +220,7 @@ function ownerOf(rows) {
 function telegramPage(html) {
 	if (!/class="tgme_page_title"/.test(html)) return null;
 	const meta = (n) => plain((new RegExp('<meta property="og:' + n + '" content="([^"]*)"').exec(html) || [])[1] || '');
-	return { name: meta('title'), about: meta('description') };
+	return { name: meta('title'), about: meta('description'), image: meta('image') };
 }
 function accountRow(user, how) {
 	const r = row('Аккаунт Telegram', '@' + user + (how ? ' · ' + how : ''), 'https://t.me/' + enc(user));
@@ -226,8 +231,9 @@ async function profileRows(user) {
 	const r = await get('https://t.me/' + enc(user), { Accept: 'text/html' }).catch(() => null);
 	const page = r && r.status === 200 ? telegramPage(r.text) : null;
 	if (!page) return [row('Открытый профиль', 'страница t.me/' + user + ' ничего не показывает')];
-	const rows = [row('Имя в профиле', page.name || '—')];
-	if (page.about && !/^You can (contact|view)/i.test(page.about)) rows.push(row('О себе', clip(page.about, 300)));
+	const about = page.about && !/^You can (contact|view)/i.test(page.about) ? clip(page.about, 300) : '';
+	const rows = [dress(row('Имя в профиле', page.name || '—'), { avatar: page.image || '', title: page.name || '@' + user, about })];
+	if (about) rows.push(row('О себе', about));
 	return rows;
 }
 // Telegram names that lie on a wallet as its property, found among its NFTs
@@ -314,7 +320,7 @@ async function utxoHistoryRows(ctx, coin, a) {
 	return history.slice(0, 80).map((h) => {
 		const r = row(h.time ? day(h.time) : 'ждёт подтверждения', (h.net > 0n ? '← получено ' : '→ отправлено ') + units(h.net < 0n ? -h.net : h.net, 8, 8) + ' ' + UTXO[coin].symbol + ' · адресов на другой стороне: ' + h.peers.length, (coin === 'Bitcoin' ? 'https://blockstream.info/tx/' : 'https://litecoinspace.org/tx/') + enc(h.id));
 		r.seek = h.id;
-		return r;
+		return dress(r, { in: h.net > 0n, amount: units(h.net < 0n ? -h.net : h.net, 8, 8) + ' ' + UTXO[coin].symbol, comment: 'адресов на другой стороне: ' + h.peers.length });
 	});
 }
 async function utxoPeerRows(ctx, coin, a) {
@@ -355,7 +361,7 @@ function ethMoves(a, txs) {
 	return moves;
 }
 async function ethHistoryRows(ctx, a) {
-	return ethMoves(a, await ethTxs(ctx, a)).slice(0, 50).map((m) => { const r = row(m.time ? day(m.time) : 'ждёт', (m.in ? '← ' : '→ ') + units(m.amount, 18) + ' ETH' + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.method ? ' · ' + clip(m.method, 30) : ''), 'https://eth.blockscout.com/tx/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.id; return r; });
+	return ethMoves(a, await ethTxs(ctx, a)).slice(0, 50).map((m) => { const r = row(m.time ? day(m.time) : 'ждёт', (m.in ? '← ' : '→ ') + units(m.amount, 18) + ' ETH' + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.method ? ' · ' + clip(m.method, 30) : ''), 'https://eth.blockscout.com/tx/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.id; return dress(r, { in: m.in, amount: units(m.amount, 18) + ' ETH', who: m.name || m.peer, comment: clip(m.method, 40) }); });
 }
 const ethPeerRows = async (ctx, a) => peerRows(ethMoves(a, await ethTxs(ctx, a)), 18, 'ETH', ethLink);
 async function ethTokenRows(a) {
@@ -386,7 +392,7 @@ function tronMoves(a, list) {
 	return list.map((t) => { const incoming = t.to_address === a, info = t.tokenInfo || {}, tag = incoming ? t.from_address_tag : t.to_address_tag; return { time: Math.floor((t.block_ts || 0) / 1000), in: incoming, peer: incoming ? t.from_address : t.to_address, name: (tag && (tag.from_address_tag || tag.to_address_tag)) || '', amount: BigInt(String(t.quant || 0).split('.')[0]), decimals: Number(info.tokenDecimal === undefined ? 6 : info.tokenDecimal), symbol: clip(info.tokenAbbr || '?', 16), scam: !!t.riskTransaction, id: t.transaction_id }; }).filter((m) => m.peer && m.peer !== a);
 }
 async function tronHistoryRows(ctx, a) {
-	return tronMoves(a, await tronTransfers(ctx, a)).map((m) => { const r = row(day(m.time), (m.in ? '← ' : '→ ') + units(m.amount, m.decimals) + ' ' + m.symbol + (m.in ? ' от ' : ' на ') + (m.name || m.peer), 'https://tronscan.org/#/transaction/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.peer; return r; });
+	return tronMoves(a, await tronTransfers(ctx, a)).map((m) => { const r = row(day(m.time), (m.in ? '← ' : '→ ') + units(m.amount, m.decimals) + ' ' + m.symbol + (m.in ? ' от ' : ' на ') + (m.name || m.peer), 'https://tronscan.org/#/transaction/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.peer; return dress(r, { in: m.in, amount: units(m.amount, m.decimals) + ' ' + m.symbol, who: m.name || m.peer }); });
 }
 // sums of different tokens must not be added together: the one met most often is counted
 async function tronPeerRows(ctx, a) {
@@ -443,27 +449,27 @@ function walletChecks(coin) {
 	const mk = (id, title, source, run, draw) => check(id, title, source, run, draw);
 	const first = mk('wallet', 'Адрес', 'считается на этом компьютере', async (v) => walletRows(v));
 	if (coin === 'TON') return [
-		mk('account', 'Кошелёк', 'tonapi.io', (v, ctx) => tonAccountRows(ctx, v)),
-		mk('nfts', 'Подарки Telegram и NFT', 'tonapi.io', (v, ctx) => tonNftRows(ctx, v)),
+		mk('account', 'Кошелёк', 'tonapi.io', (v, ctx) => tonAccountRows(ctx, v), 'stats'),
+		mk('nfts', 'Подарки Telegram и NFT', 'tonapi.io', (v, ctx) => tonNftRows(ctx, v), 'gallery'),
 		mk('peers', 'С кем были переводы', 'по последним 100 событиям, tonapi.io', (v, ctx) => tonPeerRows(ctx, v), 'peers'),
-		mk('history', 'Операции', 'tonapi.io', (v, ctx) => tonHistoryRows(ctx, v)),
-		mk('tokens', 'Токены', 'tonapi.io', (v, ctx) => tonTokenRows(ctx, v)),
+		mk('history', 'Операции', 'tonapi.io', (v, ctx) => tonHistoryRows(ctx, v), 'timeline'),
+		mk('tokens', 'Токены', 'tonapi.io', (v, ctx) => tonTokenRows(ctx, v), 'tokens'),
 	];
 	if (UTXO[coin]) return [first,
-		mk('account', 'Остаток и обороты', UTXO[coin].api.split('/')[2], (v) => utxoAccountRows(coin, v)),
+		mk('account', 'Остаток и обороты', UTXO[coin].api.split('/')[2], (v) => utxoAccountRows(coin, v), 'stats'),
 		mk('peers', 'С кем были переводы', 'по последним операциям, до 100', (v, ctx) => utxoPeerRows(ctx, coin, v), 'peers'),
-		mk('history', 'Операции', UTXO[coin].api.split('/')[2], (v, ctx) => utxoHistoryRows(ctx, coin, v)),
+		mk('history', 'Операции', UTXO[coin].api.split('/')[2], (v, ctx) => utxoHistoryRows(ctx, coin, v), 'timeline'),
 	];
 	if (coin === 'Ethereum и совместимые сети') return [first,
-		mk('account', 'Адрес в Ethereum', 'eth.blockscout.com', (v) => ethAccountRows(v)),
+		mk('account', 'Адрес в Ethereum', 'eth.blockscout.com', (v) => ethAccountRows(v), 'stats'),
 		mk('peers', 'С кем были переводы', 'по последним 50 операциям', (v, ctx) => ethPeerRows(ctx, v), 'peers'),
-		mk('history', 'Операции', 'eth.blockscout.com', (v, ctx) => ethHistoryRows(ctx, v)),
+		mk('history', 'Операции', 'eth.blockscout.com', (v, ctx) => ethHistoryRows(ctx, v), 'timeline'),
 		mk('tokens', 'Переводы токенов', 'eth.blockscout.com', (v) => ethTokenRows(v)),
 	];
 	if (coin === 'Tron') return [first,
-		mk('account', 'Кошелёк Tron', 'api.trongrid.io', (v) => tronAccountRows(v)),
+		mk('account', 'Кошелёк Tron', 'api.trongrid.io', (v) => tronAccountRows(v), 'stats'),
 		mk('peers', 'С кем были переводы', 'по последним 50 переводам, tronscan', (v, ctx) => tronPeerRows(ctx, v), 'peers'),
-		mk('history', 'Переводы токенов', 'tronscan', (v, ctx) => tronHistoryRows(ctx, v)),
+		mk('history', 'Переводы токенов', 'tronscan', (v, ctx) => tronHistoryRows(ctx, v), 'timeline'),
 	];
 	if (coin === 'Solana') return [first, mk('account', 'Остаток и операции', 'api.mainnet-beta.solana.com', (v) => solanaRows(v))];
 	return [first];
