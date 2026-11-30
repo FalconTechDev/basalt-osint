@@ -145,3 +145,82 @@ test('scripts follow the same rules as the tab', () => {
   assert.throws(() => ids({ only: ['paths'] }), /нет такого раздела/);
   assert.deepEqual(ids({ only: ['dns'] }), ['dns']);
 });
+
+test('blockchain input: wallets, operations, gifts', () => {
+  const t = (s) => { const r = core.detect(s); return r.type + ' ' + r.value; };
+  assert.equal(t('https://t.me/nft/PlushPepe-1'), 'gift PlushPepe-1');
+  assert.equal(t('t.me/nft/EasterEgg-49790'), 'gift EasterEgg-49790');
+  assert.equal(core.detect('a'.repeat(64)).type, 'tx');
+  assert.equal(core.detect('0x' + 'b'.repeat(64)).type, 'tx');
+  assert.equal(core.detect('UQ' + 'A'.repeat(46)).type, 'crypto');
+  assert.equal(core.coinOf('0:' + 'ab'.repeat(32)), 'TON');
+  assert.equal(t('Foundation.ton'), 'crypto foundation.ton');
+  // 48 hex signs are neither a wallet nor an operation
+  assert.equal(core.detect('ab'.repeat(24)).type, 'text');
+});
+
+test('a TON address in the form wallets show it', () => {
+  // the all-zero address is the well-known check value of the format
+  assert.equal(core.tonFriendly('0:' + '0'.repeat(64)), 'UQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJKZ');
+});
+
+test('big amounts keep every digit', () => {
+  assert.equal(core.units('123456789012345678901234567', 18), '123456789.012345');
+  assert.equal(core.units('5000000', 9), '0.005');
+  assert.equal(core.units('0', 8), '0');
+});
+
+test('who the wallet dealt with: change to itself is not a counterparty', () => {
+  const out = (a, v) => ({ scriptpubkey_address: a, value: v });
+  const { moves, history } = core.utxoFlows('me', [
+    { txid: '1', status: { block_time: 1 }, vin: [{ prevout: out('me', 1000) }], vout: [out('shop', 700), out('me', 290)] },
+    { txid: '2', status: { block_time: 2 }, vin: [{ prevout: out('boss', 5000) }], vout: [out('me', 500), out('boss', 4480)] },
+  ]);
+  const list = core.tally(moves);
+  assert.deepEqual(list.map((p) => [p.peer, p.inN, p.outN, String(p.inSum), String(p.outSum)]).sort(), [['boss', 1, 0, '500', '0'], ['shop', 0, 1, '0', '700']]);
+  assert.deepEqual(history.map((h) => String(h.net)), ['-710', '500']);
+});
+
+test('Telegram gifts are told apart from other things on a wallet', () => {
+  const rows = core.nftRows([
+    { address: 'x', collection: { name: 'Some art' }, metadata: { name: 'Art #1' } },
+    { address: 'y', collection: { name: 'Easter Eggs' }, metadata: { name: 'Easter Egg #49790', image: 'https://nft.fragment.com/gift/easteregg-49790.webp', attributes: [{ trait_type: 'Model', value: 'Bronze' }] } },
+  ]);
+  assert.equal(rows[0][0], 'Подарок Telegram'); assert.match(rows[0][1], /Model: Bronze/); assert.equal(rows[0][2], 'https://t.me/nft/EasterEgg-49790');
+  assert.equal(rows[1][0], 'NFT');
+});
+
+test('a gift page: fields as text, no markup left', () => {
+  const rows = core.giftPage('<meta property="og:title" content="Test Gift #5"><table><tr><th>Owner</th><td><a href="https://t.me/somebody"><span>A &amp; B</span></a></td></tr><tr><th>Model</th><td>Red <mark>3%</mark></td></tr></table>', 'TestGift-5');
+  assert.deepEqual(rows.map((r) => r.slice(0, 3)), [['Подарок', 'Test Gift #5', 'https://t.me/nft/TestGift-5'], ['Владелец', 'A & B', 'https://t.me/somebody'], ['Модель', 'Red (3%)', undefined]]);
+  assert.deepEqual(core.giftPage('<html></html>', 'x-1'), []);
+});
+
+test('names in the wallet graph cannot become markup', () => {
+  const cards = core.graphCards('W', [Object.assign(['a', 'b'], { peer: { address: 'addr`<img src=x>', name: '![x](https://t.example/p.png)', scam: true, text: 't' } })], 'now');
+  assert.equal(cards.length, 2); assert.equal(cards[1].color, '#e5484d');
+  assert.ok(!cards[1].text.includes('![')); assert.ok(!/\*\*[^\n]*\]\(/.test(cards[1].text));
+});
+
+test('a key is sent only to the service that issued it', () => {
+  Object.assign(core.KEYS, { github: 'g', tonapi: 't', urlscan: 'u' });
+  assert.deepEqual(core.keyFor('https://api.github.com/users/x'), { Authorization: 'Bearer g' });
+  assert.deepEqual(core.keyFor('https://tonapi.io/v2/x'), { Authorization: 'Bearer t' });
+  assert.deepEqual(core.keyFor('https://urlscan.io/api'), { 'API-Key': 'u' });
+  for (const u of ['http://api.github.com/x', 'https://github.com/x', 'https://api.github.com.evil.test/x', 'https://evil.test/?u=https://tonapi.io']) assert.deepEqual(core.keyFor(u), {}, u);
+  for (const k of Object.keys(core.KEYS)) delete core.KEYS[k];
+});
+
+test('similar domains and connected services', () => {
+  const l = core.lookalikes('shop.test');
+  assert.ok(l.includes('sh0p.test') && l.includes('shpo.test') && l.includes('shop.com') && !l.includes('shop.test'));
+  assert.deepEqual(core.servicesIn(['google-site-verification=abc', 'v=spf1 include:_spf.google.com -all']).map((r) => r[1]), ['Google (Search Console / Workspace)', 'почта Google']);
+});
+
+test('every wallet network has its checks', () => {
+  for (const a of ['UQ' + 'A'.repeat(46), '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa', '0x' + 'a'.repeat(40)]) {
+    const list = core.checksFor('crypto', a);
+    assert.ok(list.some((c) => c.id === 'peers') && list.some((c) => c.id === 'history'), a);
+    assert.equal(new Set(list.map((c) => c.id)).size, list.length);
+  }
+});

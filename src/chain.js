@@ -1,0 +1,397 @@
+// ---------------------------------------------------------------- blockchains: public ledgers, read only
+// What a ledger shows is who sent what to which address and when. Who stands behind an address it does not say:
+// a name here is only what the explorer itself has labelled.
+const clip = (s, n) => { const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
+const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ');
+// whole units from a string of the smallest ones, without losing digits of big numbers
+function units(raw, decimals, places = 6) {
+	let n; try { n = BigInt(String(raw).split('.')[0]); } catch (e) { return '0'; }
+	const sign = n < 0n ? '-' : ''; if (n < 0n) n = -n;
+	const base = 10n ** BigInt(decimals), whole = (n / base).toString(), part = (n % base).toString().padStart(decimals, '0').slice(0, places).replace(/0+$/, '');
+	return sign + whole + (part ? '.' + part : '');
+}
+
+// who the wallet dealt with: moves are [{peer, name, in, amount (BigInt, smallest units), scam}]
+function tally(moves) {
+	const by = new Map();
+	for (const m of moves) {
+		if (!m.peer) continue;
+		let p = by.get(m.peer);
+		if (!p) by.set(m.peer, (p = { peer: m.peer, name: '', inN: 0, outN: 0, inSum: 0n, outSum: 0n, scam: false }));
+		if (m.name) p.name = m.name;
+		if (m.scam) p.scam = true;
+		if (m.in) { p.inN++; p.inSum += m.amount; } else { p.outN++; p.outSum += m.amount; }
+	}
+	return [...by.values()].sort((a, b) => b.inN + b.outN - (a.inN + a.outN) || (b.inSum + b.outSum > a.inSum + a.outSum ? 1 : -1));
+}
+function peerRows(moves, decimals, symbol, link) {
+	return tally(moves).slice(0, 40).map((p) => {
+		const parts = [];
+		if (p.inN) parts.push('получено от него: ' + p.inN + ' раз, ' + units(p.inSum, decimals) + ' ' + symbol);
+		if (p.outN) parts.push('отправлено ему: ' + p.outN + ' раз, ' + units(p.outSum, decimals) + ' ' + symbol);
+		const r = row(p.peer, (p.name ? p.name + ' · ' : '') + parts.join('; ') + (p.scam ? ' · помечен обозревателем как мошеннический' : ''), link(p.peer), p.scam ? 'bad' : undefined);
+		r.peer = { address: p.peer, name: p.name, scam: p.scam, text: parts.join('; ') };
+		return r;
+	});
+}
+
+// ---------------------------------------------------------------- TON
+function crc16(bytes) {
+	let crc = 0;
+	for (const b of bytes) { crc ^= b << 8; for (let i = 0; i < 8; i++) crc = (crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1) & 0xffff; }
+	return crc;
+}
+// "0:ab12…" as wallets show it (UQ…, the non-bounceable form)
+function tonFriendly(raw) {
+	const m = /^(-?[01]):([0-9a-fA-F]{64})$/.exec(String(raw || ''));
+	if (!m) return String(raw || '');
+	const b = new Uint8Array(36);
+	b[0] = 0x51; b[1] = m[1] === '-1' ? 0xff : Number(m[1]);
+	for (let i = 0; i < 32; i++) b[2 + i] = parseInt(m[2].substr(i * 2, 2), 16);
+	const crc = crc16(b.subarray(0, 34));
+	b[34] = crc >> 8; b[35] = crc & 255;
+	return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_');
+}
+const tonLink = (a) => 'https://tonviewer.com/' + enc(a);
+
+// without a key TonAPI allows about one request a second: they go one after another
+let tonLine = Promise.resolve(), tonLast = 0;
+const sleepFor = (ms) => new Promise((r) => setTimeout(r, ms));
+function tonGet(path) {
+	const job = tonLine.then(async () => {
+		for (let attempt = 0; ; attempt++) {
+			const gap = (KEYS.tonapi ? 150 : 1150) - (Date.now() - tonLast);
+			if (gap > 0) await sleepFor(gap);
+			const r = await get('https://tonapi.io/v2/' + path);
+			tonLast = Date.now();
+			if (r.status !== 429 || attempt >= 3) return r;
+			await sleepFor(1500 * (attempt + 1));
+		}
+	});
+	tonLine = job.catch(() => {});
+	return job;
+}
+// the address behind what was typed (a .ton name is looked up), once per search
+function tonAddress(ctx, v) {
+	if (!/\.ton$/i.test(v)) return Promise.resolve(v);
+	if (!ctx.ton) {
+		ctx.ton = tonGet('dns/' + enc(v.toLowerCase()) + '/resolve').then((r) => {
+			const a = r.json && r.json.wallet && r.json.wallet.address;
+			if (!a) throw new Error(r.status === 404 ? 'такого .ton-имени нет' : 'имя не ведёт к кошельку');
+			return typeof a === 'string' ? a : a.address;
+		});
+		ctx.ton.catch(() => { ctx.ton = null; });
+	}
+	return ctx.ton;
+}
+const tonOk = (r) => { if (r.status === 404) throw new Error('такого адреса TonAPI не знает'); return expect(r); };
+
+async function tonAccountRows(ctx, v) {
+	const a = await tonAddress(ctx, v), j = tonOk(await tonGet('accounts/' + enc(a))), rows = [];
+	const add = (k, val, l, level) => { if (val) rows.push(row(k, val, l, level)); };
+	if (j.is_scam) add('Внимание', 'TonAPI помечает этот адрес как мошеннический', '', 'bad');
+	add('Адрес', tonFriendly(j.address), tonLink(j.address));
+	add('Служебная запись', j.address);
+	add('Метка обозревателя', j.name);
+	add('Остаток', units(j.balance, 9) + ' TON');
+	add('Состояние', j.status);
+	add('Тип', (j.interfaces || []).join(', ') || (j.is_wallet ? 'кошелёк' : ''));
+	add('Последняя активность', j.last_activity && day(j.last_activity));
+	const names = await tonGet('accounts/' + enc(a) + '/dns/backresolve');
+	for (const d of (names.json && names.json.domains) || []) add('Имя в сети', d);
+	return rows;
+}
+async function tonTokenRows(ctx, v) {
+	const j = tonOk(await tonGet('accounts/' + enc(await tonAddress(ctx, v)) + '/jettons'));
+	return (j.balances || []).filter((b) => b.balance !== '0').slice(0, 100).map((b) => {
+		const t = b.jetton || {}, doubt = t.verification === 'blacklist';
+		return row(clip(t.symbol || t.name || '?', 24), units(b.balance, t.decimals === undefined ? 9 : t.decimals) + ' · ' + clip(t.name, 60) + (doubt ? ' · в чёрном списке' : t.verification === 'whitelist' ? ' · проверенный' : ''), tonLink(t.address), doubt ? 'bad' : undefined);
+	});
+}
+
+// Telegram keeps three kinds of things on TON: collectible gifts, user names and anonymous numbers
+const traits = (meta) => ((meta && meta.attributes) || []).map((x) => x.trait_type + ': ' + x.value).join(' · ');
+const giftSlug = (name) => { const m = /^(.+?)\s*#(\d+)$/.exec(String(name || '')); return m ? m[1].replace(/[^A-Za-z0-9]/g, '') + '-' + m[2] : ''; };
+function nftKind(item) {
+	const meta = item.metadata || {}, col = (item.collection && item.collection.name) || '';
+	if (/nft\.fragment\.com\/gift\//i.test(String(meta.image || '') + String(meta.lottie || '')) && giftSlug(meta.name)) return 'gift';
+	if (/telegram usernames/i.test(col)) return 'username';
+	if (/anonymous telegram numbers/i.test(col)) return 'number';
+	return 'other';
+}
+function nftRows(items) {
+	const order = { gift: 0, username: 1, number: 2, other: 3 };
+	const label = { gift: 'Подарок Telegram', username: 'Имя Telegram', number: 'Анонимный номер', other: 'NFT' };
+	return items.map((it) => ({ it, kind: nftKind(it) })).sort((a, b) => order[a.kind] - order[b.kind]).map(({ it, kind }) => {
+		const meta = it.metadata || {}, name = clip(meta.name || it.dns || 'без названия', 80), col = (it.collection && it.collection.name) || '';
+		const doubt = it.trust === 'blacklist';
+		const text = name + (kind === 'gift' ? ' · ' + traits(meta) : kind === 'other' && col ? ' · коллекция ' + clip(col, 50) : '') + (it.sale ? ' · выставлен на продажу' : '') + (doubt ? ' · в чёрном списке (часто это рекламная рассылка)' : '');
+		return row(label[kind], text, kind === 'gift' ? 'https://t.me/nft/' + giftSlug(meta.name) : tonLink(it.address), doubt ? 'warn' : undefined);
+	});
+}
+async function tonNftRows(ctx, v) {
+	const a = enc(await tonAddress(ctx, v)), all = [];
+	for (let offset = 0; offset < 600; offset += 200) {
+		const j = tonOk(await tonGet('accounts/' + a + '/nfts?limit=200&offset=' + offset + '&indirect_ownership=true'));
+		all.push(...(j.nft_items || []));
+		if ((j.nft_items || []).length < 200) break;
+	}
+	const rows = nftRows(all), gifts = all.filter((i) => nftKind(i) === 'gift').length;
+	if (all.length) rows.unshift(row('Всего', all.length + (all.length >= 600 ? '+' : '') + ', из них подарков Telegram: ' + gifts));
+	return rows;
+}
+
+// the last operations, fetched once for both cards
+function tonEvents(ctx, v) {
+	if (!ctx.events) {
+		ctx.events = (async () => { const a = await tonAddress(ctx, v); const me = tonOk(await tonGet('accounts/' + enc(a))).address; return { me, events: tonOk(await tonGet('accounts/' + enc(a) + '/events?limit=100')).events || [] }; })();
+		ctx.events.catch(() => { ctx.events = null; });
+	}
+	return ctx.events;
+}
+function tonMoves(me, events) {
+	const moves = [];
+	for (const e of events) for (const act of e.actions || []) {
+		const body = act[act.type] || {}, from = body.sender, to = body.recipient;
+		if (!from || !to || act.status === 'failed') continue;
+		const incoming = to.address === me, other = incoming ? from : to;
+		if (other.address === me) continue;
+		moves.push({ time: e.timestamp, type: act.type, in: incoming, peer: tonFriendly(other.address), name: other.name || '', scam: !!(other.is_scam || e.is_scam), amount: act.type === 'TonTransfer' ? BigInt(body.amount || 0) : 0n, jetton: act.type === 'JettonTransfer' && body.jetton ? units(body.amount || 0, body.jetton.decimals === undefined ? 9 : body.jetton.decimals) + ' ' + clip(body.jetton.symbol, 16) : '', item: act.type === 'NftItemTransfer' ? tonFriendly(body.nft) : '', comment: body.comment || '' });
+	}
+	return moves;
+}
+async function tonHistoryRows(ctx, v) {
+	const { me, events } = await tonEvents(ctx, v);
+	return tonMoves(me, events).slice(0, 80).map((m) => {
+		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + m.item : m.type);
+		const r = row(day(m.time), (m.in ? '← получено ' : '→ отправлено ') + what + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.comment ? ' · «' + clip(m.comment, 90) + '»' : ''), tonLink(m.peer), m.scam ? 'warn' : undefined);
+		r.find = m.peer;
+		return r;
+	});
+}
+async function tonPeerRows(ctx, v) {
+	const { me, events } = await tonEvents(ctx, v);
+	return peerRows(tonMoves(me, events), 9, 'TON', tonLink);
+}
+
+// ---------------------------------------------------------------- Telegram gifts by their public page
+const plain = (html) => String(html).replace(/<mark>/g, ' (').replace(/<\/mark>/g, ')').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&nbsp;| /g, ' ').replace(/\s+/g, ' ').trim();
+const GIFT_FIELDS = { Owner: 'Владелец', Model: 'Модель', Backdrop: 'Фон', Symbol: 'Символ', Quantity: 'Выпущено', 'Original Details': 'Как подарен', Value: 'Оценка', Availability: 'Наличие', 'Gifted by': 'Подарил', 'Hosted on': 'Хранится' };
+function giftPage(html, slug) {
+	const title = (/<meta property="og:title" content="([^"]*)"/.exec(html) || [])[1];
+	const rows = [];
+	for (const m of html.matchAll(/<tr>\s*<th>([\s\S]*?)<\/th>\s*<td[^>]*>([\s\S]*?)<\/td>/g)) {
+		const key = plain(m[1]), text = plain(m[2]);
+		if (!text) continue;
+		const href = (/href="(https:\/\/(?:t\.me|tonviewer\.com|tonscan\.org)\/[^"\s<>]+)"/.exec(m[2]) || [])[1];
+		const r = row(GIFT_FIELDS[key] || key, text, href);
+		const address = (/(?:tonviewer\.com|tonscan\.org\/address)\/([EU]Q[A-Za-z0-9_-]{46})/.exec(m[2]) || [])[1];
+		if (address) r.find = address;
+		rows.push(r);
+	}
+	return rows.length ? [row('Подарок', plain(title || slug), 'https://t.me/nft/' + slug), ...rows] : [];
+}
+async function giftRows(slug) {
+	const r = await get('https://t.me/nft/' + enc(slug), { Accept: 'text/html' });
+	if (r.status !== 200) throw badAnswer(r.status);
+	return giftPage(r.text, slug);
+}
+const giftLinkRows = (slug) => { const name = slug.split('-')[0]; return [row('Картинка', 'открыть изображение подарка', 'https://nft.fragment.com/gift/' + enc(slug.toLowerCase()) + '.webp'), row('Соседние номера', name + '-1, ' + name + '-2 …: измените номер в строке поиска'), row('Рынок', 'подарки на Fragment', 'https://fragment.com/gifts')]; };
+
+// ---------------------------------------------------------------- Bitcoin and Litecoin
+const UTXO = { Bitcoin: { api: 'https://blockstream.info/api/', page: 'https://blockstream.info/address/', symbol: 'BTC' }, Litecoin: { api: 'https://litecoinspace.org/api/', page: 'https://litecoinspace.org/address/', symbol: 'LTC' } };
+function utxoTxs(ctx, coin, a) {
+	if (!ctx.txs) {
+		ctx.txs = (async () => {
+			const all = [];
+			let url = UTXO[coin].api + 'address/' + enc(a) + '/txs';
+			for (let page = 0; page < 4; page++) {
+				const list = expect(await get(url));
+				all.push(...list);
+				const confirmed = list.filter((t) => t.status && t.status.confirmed);
+				if (confirmed.length < 25) break;
+				url = UTXO[coin].api + 'address/' + enc(a) + '/txs/chain/' + enc(confirmed[confirmed.length - 1].txid);
+			}
+			return all;
+		})();
+		ctx.txs.catch(() => { ctx.txs = null; });
+	}
+	return ctx.txs;
+}
+// In these ledgers one operation has many senders and receivers. For money going out the receivers are counted,
+// for money coming in the senders; change returning to the same address is left out.
+function utxoFlows(a, txs) {
+	const moves = [], history = [];
+	for (const t of txs) {
+		const ins = (t.vin || []).map((i) => i.prevout).filter(Boolean), outs = t.vout || [];
+		const sum = (list) => list.reduce((n, o) => n + BigInt(o.value || 0), 0n);
+		const spent = sum(ins.filter((o) => o.scriptpubkey_address === a)), got = sum(outs.filter((o) => o.scriptpubkey_address === a)), net = got - spent;
+		const incoming = net > 0n;
+		const others = incoming ? ins : outs;
+		const peers = new Map();
+		for (const o of others) { const p = o.scriptpubkey_address; if (p && p !== a) peers.set(p, (peers.get(p) || 0n) + BigInt(o.value || 0)); }
+		for (const [peer, value] of peers) moves.push({ peer, in: incoming, amount: incoming ? (peers.size === 1 ? net : 0n) : value });
+		history.push({ time: t.status && t.status.block_time, id: t.txid, net, peers: [...peers.keys()] });
+	}
+	return { moves, history };
+}
+async function utxoHistoryRows(ctx, coin, a) {
+	const { history } = utxoFlows(a, await utxoTxs(ctx, coin, a));
+	return history.slice(0, 80).map((h) => {
+		const r = row(h.time ? day(h.time) : 'ждёт подтверждения', (h.net > 0n ? '← получено ' : '→ отправлено ') + units(h.net < 0n ? -h.net : h.net, 8, 8) + ' ' + UTXO[coin].symbol + ' · адресов на другой стороне: ' + h.peers.length, (coin === 'Bitcoin' ? 'https://blockstream.info/tx/' : 'https://litecoinspace.org/tx/') + enc(h.id));
+		r.find = h.id;
+		return r;
+	});
+}
+async function utxoPeerRows(ctx, coin, a) {
+	const { moves } = utxoFlows(a, await utxoTxs(ctx, coin, a));
+	const rows = peerRows(moves, 8, UTXO[coin].symbol, (p) => UTXO[coin].page + enc(p));
+	if (rows.length) rows.push(row('Как считано', 'суммы входящих указаны только там, где отправитель один: иначе их доли в операции неизвестны'));
+	return rows;
+}
+async function utxoAccountRows(coin, a) {
+	const j = expect(await get(UTXO[coin].api + 'address/' + enc(a))), c = j.chain_stats, s = ' ' + UTXO[coin].symbol;
+	return [row('Остаток', units(BigInt(c.funded_txo_sum) - BigInt(c.spent_txo_sum), 8, 8) + s), row('Получено всего', units(c.funded_txo_sum, 8, 8) + s), row('Отправлено всего', units(c.spent_txo_sum, 8, 8) + s), row('Операций', c.tx_count)];
+}
+
+// ---------------------------------------------------------------- Ethereum (Blockscout)
+const ETH_API = 'https://eth.blockscout.com/api/v2/';
+const ethLink = (a) => 'https://eth.blockscout.com/address/' + enc(a);
+async function ethAccountRows(a) {
+	const j = expect(await get(ETH_API + 'addresses/' + enc(a))), rows = [];
+	const add = (k, v, l, level) => { if (v) rows.push(row(k, v, l, level)); };
+	if (j.is_scam) add('Внимание', 'обозреватель помечает этот адрес как мошеннический', '', 'bad');
+	add('Остаток', units(j.coin_balance || 0, 18) + ' ETH'); add('Имя ENS', j.ens_domain_name); add('Метка обозревателя', j.name);
+	add('Тип', j.is_contract ? (j.proxy_type === 'eip7702' ? 'кошелёк с делегированным кодом (EIP-7702)' : 'смарт-контракт') : 'обычный адрес');
+	for (const t of j.public_tags || []) add('Метка', t.display_name || t.label);
+	add('Создатель контракта', j.creator_address_hash, j.creator_address_hash && ethLink(j.creator_address_hash));
+	return rows;
+}
+function ethTxs(ctx, a) {
+	if (!ctx.txs) { ctx.txs = get(ETH_API + 'addresses/' + enc(a) + '/transactions').then((r) => expect(r).items || []); ctx.txs.catch(() => { ctx.txs = null; }); }
+	return ctx.txs;
+}
+function ethMoves(a, txs) {
+	const me = a.toLowerCase(), moves = [];
+	for (const t of txs) {
+		const from = t.from || {}, to = t.to || {}, incoming = String(to.hash || '').toLowerCase() === me, other = incoming ? from : to;
+		if (!other.hash || other.hash.toLowerCase() === me) continue;
+		moves.push({ time: Math.floor(Date.parse(t.timestamp) / 1000), in: incoming, peer: other.hash, name: other.ens_domain_name || other.name || '', scam: !!other.is_scam, amount: BigInt(t.value || 0), method: t.method || '', id: t.hash });
+	}
+	return moves;
+}
+async function ethHistoryRows(ctx, a) {
+	return ethMoves(a, await ethTxs(ctx, a)).slice(0, 50).map((m) => { const r = row(m.time ? day(m.time) : 'ждёт', (m.in ? '← ' : '→ ') + units(m.amount, 18) + ' ETH' + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.method ? ' · ' + clip(m.method, 30) : ''), 'https://eth.blockscout.com/tx/' + enc(m.id), m.scam ? 'warn' : undefined); r.find = m.id; return r; });
+}
+const ethPeerRows = async (ctx, a) => peerRows(ethMoves(a, await ethTxs(ctx, a)), 18, 'ETH', ethLink);
+async function ethTokenRows(a) {
+	const j = expect(await get(ETH_API + 'addresses/' + enc(a) + '/token-transfers?type=ERC-20'));
+	return (j.items || []).slice(0, 50).map((t) => { const token = t.token || {}, incoming = String((t.to || {}).hash || '').toLowerCase() === a.toLowerCase(), other = (incoming ? t.from : t.to) || {}; const r = row(String(t.timestamp || '').slice(0, 16).replace('T', ' '), (incoming ? '← ' : '→ ') + units((t.total && t.total.value) || 0, Number((t.total && t.total.decimals) || token.decimals || 0)) + ' ' + clip(token.symbol, 16) + (incoming ? ' от ' : ' на ') + (other.ens_domain_name || other.name || other.hash), other.hash && ethLink(other.hash)); r.find = other.hash; return r; });
+}
+
+// ---------------------------------------------------------------- Tron and Solana
+const tronLink = (a) => 'https://tronscan.org/#/address/' + enc(a);
+async function tronAccountRows(a) {
+	const d = (expect(await get('https://api.trongrid.io/v1/accounts/' + enc(a))).data || [])[0];
+	if (!d) return [];
+	const rows = [row('Остаток', units(d.balance || 0, 6) + ' TRX')];
+	if (d.create_time) rows.push(row('Создан', day(d.create_time / 1000)));
+	if (d.latest_opration_time) rows.push(row('Последняя операция', day(d.latest_opration_time / 1000)));
+	const tokens = (d.trc20 || []).length;
+	if (tokens) rows.push(row('Токенов TRC-20', tokens));
+	return rows;
+}
+async function tronTransfers(ctx, a) {
+	if (!ctx.txs) {
+		ctx.txs = get('https://apilist.tronscanapi.com/api/filter/trc20/transfers?relatedAddress=' + enc(a) + '&limit=50&start=0').then((r) => expect(r).token_transfers || []);
+		ctx.txs.catch(() => { ctx.txs = null; });
+	}
+	return ctx.txs;
+}
+function tronMoves(a, list) {
+	return list.map((t) => { const incoming = t.to_address === a, info = t.tokenInfo || {}, tag = incoming ? t.from_address_tag : t.to_address_tag; return { time: Math.floor((t.block_ts || 0) / 1000), in: incoming, peer: incoming ? t.from_address : t.to_address, name: (tag && (tag.from_address_tag || tag.to_address_tag)) || '', amount: BigInt(String(t.quant || 0).split('.')[0]), decimals: Number(info.tokenDecimal === undefined ? 6 : info.tokenDecimal), symbol: clip(info.tokenAbbr || '?', 16), scam: !!t.riskTransaction, id: t.transaction_id }; }).filter((m) => m.peer && m.peer !== a);
+}
+async function tronHistoryRows(ctx, a) {
+	return tronMoves(a, await tronTransfers(ctx, a)).map((m) => { const r = row(day(m.time), (m.in ? '← ' : '→ ') + units(m.amount, m.decimals) + ' ' + m.symbol + (m.in ? ' от ' : ' на ') + (m.name || m.peer), 'https://tronscan.org/#/transaction/' + enc(m.id), m.scam ? 'warn' : undefined); r.find = m.peer; return r; });
+}
+// sums of different tokens must not be added together: the one met most often is counted
+async function tronPeerRows(ctx, a) {
+	const moves = tronMoves(a, await tronTransfers(ctx, a));
+	if (!moves.length) return [];
+	const seen = new Map(); for (const m of moves) seen.set(m.symbol, (seen.get(m.symbol) || 0) + 1);
+	const main = [...seen].sort((x, y) => y[1] - x[1])[0][0], list = moves.filter((m) => m.symbol === main);
+	return [...peerRows(list, list[0].decimals, main, tronLink), row('Как считано', 'последние переводы токенов; здесь только ' + main + ', чтобы не складывать разные монеты')];
+}
+async function solana(method, params) {
+	const r = await requestUrl({ url: 'https://api.mainnet-beta.solana.com', method: 'POST', throw: false, contentType: 'application/json', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+	if (r.status !== 200) throw badAnswer(r.status);
+	const j = JSON.parse(r.text);
+	if (j.error) throw new Error(clip(j.error.message, 120));
+	return j.result;
+}
+async function solanaRows(a) {
+	const [balance, sigs] = [await solana('getBalance', [a]), await solana('getSignaturesForAddress', [a, { limit: 25 }])];
+	return [row('Остаток', units(balance.value, 9) + ' SOL'), ...(sigs || []).map((s) => row(s.blockTime ? day(s.blockTime) : '—', s.err ? 'операция с ошибкой' : 'операция', 'https://solscan.io/tx/' + enc(s.signature)))];
+}
+
+// ---------------------------------------------------------------- one operation by its hash
+async function txRows(hash) {
+	if (/^0x/i.test(hash)) {
+		const r = await get(ETH_API + 'transactions/' + enc(hash));
+		if (r.status === 404) return [];
+		const t = expect(r), rows = [row('Сеть', 'Ethereum', 'https://eth.blockscout.com/tx/' + enc(hash)), row('Статус', t.status || '—'), row('Сумма', units(t.value || 0, 18) + ' ETH')];
+		if (t.timestamp) rows.push(row('Время', String(t.timestamp).slice(0, 19).replace('T', ' ')));
+		for (const [label, side] of [['Отправитель', t.from], ['Получатель', t.to]]) if (side && side.hash) { const x = row(label, side.hash, ethLink(side.hash)); x.find = side.hash; rows.push(x); }
+		if (t.method) rows.push(row('Метод', t.method));
+		return rows;
+	}
+	const rows = [];
+	const [btc, ton, tron] = await Promise.all([get('https://blockstream.info/api/tx/' + enc(hash)).catch(() => null), tonGet('events/' + enc(hash)).catch(() => null), get('https://apilist.tronscanapi.com/api/transaction-info?hash=' + enc(hash)).catch(() => null)]);
+	if (btc && btc.status === 200 && btc.json) {
+		rows.push(row('Сеть', 'Bitcoin', 'https://blockstream.info/tx/' + enc(hash)));
+		if (btc.json.status && btc.json.status.block_time) rows.push(row('Время', day(btc.json.status.block_time)));
+		for (const [label, list] of [['Откуда', (btc.json.vin || []).map((i) => i.prevout).filter(Boolean)], ['Куда', btc.json.vout || []]]) for (const o of list.slice(0, 30)) if (o.scriptpubkey_address) { const x = row(label, o.scriptpubkey_address + ' · ' + units(o.value, 8, 8) + ' BTC'); x.find = o.scriptpubkey_address; rows.push(x); }
+	}
+	if (ton && ton.status === 200 && ton.json) {
+		rows.push(row('Сеть', 'TON', 'https://tonviewer.com/transaction/' + enc(hash)), row('Время', day(ton.json.timestamp)));
+		for (const act of ton.json.actions || []) { const p = act.simple_preview || {}; rows.push(row(p.name || act.type, clip(p.description, 160))); const b = act[act.type] || {}; for (const [label, side] of [['Отправитель', b.sender], ['Получатель', b.recipient]]) if (side && side.address) { const f = tonFriendly(side.address), x = row(label, (side.name ? side.name + ' · ' : '') + f, tonLink(f)); x.find = f; rows.push(x); } }
+	}
+	if (tron && tron.status === 200 && tron.json && tron.json.hash) {
+		rows.push(row('Сеть', 'Tron', 'https://tronscan.org/#/transaction/' + enc(hash)));
+		if (tron.json.timestamp) rows.push(row('Время', day(tron.json.timestamp / 1000)));
+		for (const [label, a] of [['Отправитель', tron.json.ownerAddress], ['Получатель', tron.json.toAddress]]) if (a) { const x = row(label, a, tronLink(a)); x.find = a; rows.push(x); }
+	}
+	return rows;
+}
+
+// ---------------------------------------------------------------- which wallet checks apply
+function walletChecks(coin) {
+	const mk = (id, title, source, run, draw) => check(id, title, source, run, draw);
+	const first = mk('wallet', 'Адрес', 'считается на этом компьютере', async (v) => walletRows(v));
+	if (coin === 'TON') return [
+		mk('account', 'Кошелёк', 'tonapi.io', (v, ctx) => tonAccountRows(ctx, v)),
+		mk('nfts', 'Подарки Telegram и NFT', 'tonapi.io', (v, ctx) => tonNftRows(ctx, v)),
+		mk('peers', 'С кем были переводы', 'по последним 100 событиям, tonapi.io', (v, ctx) => tonPeerRows(ctx, v), 'peers'),
+		mk('history', 'Операции', 'tonapi.io', (v, ctx) => tonHistoryRows(ctx, v)),
+		mk('tokens', 'Токены', 'tonapi.io', (v, ctx) => tonTokenRows(ctx, v)),
+	];
+	if (UTXO[coin]) return [first,
+		mk('account', 'Остаток и обороты', UTXO[coin].api.split('/')[2], (v) => utxoAccountRows(coin, v)),
+		mk('peers', 'С кем были переводы', 'по последним операциям, до 100', (v, ctx) => utxoPeerRows(ctx, coin, v), 'peers'),
+		mk('history', 'Операции', UTXO[coin].api.split('/')[2], (v, ctx) => utxoHistoryRows(ctx, coin, v)),
+	];
+	if (coin === 'Ethereum и совместимые сети') return [first,
+		mk('account', 'Адрес в Ethereum', 'eth.blockscout.com', (v) => ethAccountRows(v)),
+		mk('peers', 'С кем были переводы', 'по последним 50 операциям', (v, ctx) => ethPeerRows(ctx, v), 'peers'),
+		mk('history', 'Операции', 'eth.blockscout.com', (v, ctx) => ethHistoryRows(ctx, v)),
+		mk('tokens', 'Переводы токенов', 'eth.blockscout.com', (v) => ethTokenRows(v)),
+	];
+	if (coin === 'Tron') return [first,
+		mk('account', 'Кошелёк Tron', 'api.trongrid.io', (v) => tronAccountRows(v)),
+		mk('peers', 'С кем были переводы', 'по последним 50 переводам, tronscan', (v, ctx) => tronPeerRows(ctx, v), 'peers'),
+		mk('history', 'Переводы токенов', 'tronscan', (v, ctx) => tronHistoryRows(ctx, v)),
+	];
+	if (coin === 'Solana') return [first, mk('account', 'Остаток и операции', 'api.mainnet-beta.solana.com', (v) => solanaRows(v))];
+	return [first];
+}
+const allWalletChecks = () => ['TON', 'Bitcoin', 'Ethereum и совместимые сети', 'Tron', 'Solana', 'Litecoin'].map((coin) => [coin, walletChecks(coin)]);

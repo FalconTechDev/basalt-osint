@@ -156,3 +156,17 @@ div.bos-card.bos-muted { padding: 16px; }
 }
 @media (hover: none) { .bos .bos-cell-side button.bos-btn.is-tool, .bos .bos-name-cell button.bos-btn.is-tool { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .bos-chevron { transition: none; } }
+.bos-peer-actions { display: flex; justify-content: flex-start; margin-top: 12px; }
+.bos-key { margin-bottom: 14px; }
+.bos-key-head { display: flex; align-items: center; gap: 10px; }
+.bos-key-name { font-weight: 600; color: var(--text-normal); }
+.bos-key-state { flex: 1; font-size: var(--font-ui-smaller); color: var(--text-faint); }
+.bos-key-state.is-set { color: var(--color-green); }
+.bos-key-line { display: flex; gap: 6px; align-items: center; }
+.bos-key-line input { flex: 1; min-width: 0; font-family: var(--font-monospace); }
+.bos-save .modal-content { overflow: auto; }
+.bos-k { overflow-wrap: anywhere; }
+/* an address is too long for the narrow first column: it gets a line of its own */
+.bos-peers .bos-row { grid-template-columns: minmax(0, 1fr); gap: 1px; padding: 7px 0; }
+.bos-peers .bos-k { font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }
+

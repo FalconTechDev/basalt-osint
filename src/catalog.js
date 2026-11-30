@@ -11,6 +11,10 @@ const CHECKS = {
 		check('host', 'Серверы и порты', 'dns.google, Shodan InternetDB', (v) => hostRows(v)),
 		check('subs', 'Поддомены', 'crt.sh, CertSpotter, HackerTarget', (v) => subdomainRows(v), 'names'),
 		check('wayback', 'Веб-архив', 'archive.org', (v) => waybackRows(v)),
+		check('services', 'Подключённые сервисы', 'TXT-записи, dns.google', (v) => serviceRows(v)),
+		check('standing', 'Рейтинг и HTTPS', 'tranco-list.eu, hstspreload.org', (v) => standingRows(v)),
+		check('neighbours', 'Соседи по серверу', 'api.hackertarget.com', (v) => domainNeighbourRows(v), 'names'),
+		check('lookalike', 'Похожие домены', 'DNS-проверка похожих имён, dns.google', (v) => lookalikeRows(v), 'checks'),
 		check('urlscan', 'Снимки сайта', 'urlscan.io', (v) => urlscanRows(v)),
 		check('threat', 'Угрозы', 'URLhaus и встроенный список', async (v, ctx) => (ctx.keys.urlhaus ? await urlhausRows(v, ctx.keys.urlhaus) : [row('URLhaus', 'нужен бесплатный ключ: добавьте его в настройках расширения (кнопка с шестерёнкой)', 'https://auth.abuse.ch/')]).concat([disposableRow(v)])),
 	],
@@ -31,6 +35,8 @@ const CHECKS = {
 		check('geo', 'Где находится', 'ipwho.is', (v) => geoRows(v)),
 		check('ptr', 'Обратная запись', 'dns.google', async (v) => (await dns(reverseName(v), 'PTR')).map((x) => row('PTR', x.replace(/\.$/, '')))),
 		check('net', 'Сеть', 'rdap.org', (v) => rdap('ip', v)),
+		check('routing', 'Маршрутизация и жалобы', 'stat.ripe.net', (v) => routingRows(v)),
+		check('neighbours', 'Сайты на этом адресе', 'api.hackertarget.com', (v) => neighbourRows(v), 'names'),
 		check('ports', 'Порты и программы', 'Shodan InternetDB', (v) => internetDbRows(v)),
 		check('epss', 'Уязвимости по EPSS', 'InternetDB и first.org', (v) => epssRows(v), 'checks'),
 		check('bl', 'Чёрные списки', 'ваш DNS-сервер', (v) => blocklistRows(v), 'checks'),
@@ -44,6 +50,7 @@ const CHECKS = {
 	],
 	user: [
 		check('accounts', 'Учётные записи', 'открытые API и страницы сайтов', (v) => accountRows(v), 'accounts'),
+		check('byhand', 'Проверить вручную', 'открывается в браузере по нажатию', async (v) => byHandRows(v)),
 		check('ghuser', 'Профиль GitHub', 'api.github.com', (v) => githubProfileRows(v)),
 		check('keybase', 'Подтверждения Keybase', 'keybase.io', (v) => keybaseRows(v)),
 		check('sshkeys', 'SSH-ключи на GitHub', 'github.com', (v) => sshKeyRows(v)),
@@ -52,9 +59,15 @@ const CHECKS = {
 		check('phone', 'Что говорит сам номер', 'считается на этом компьютере', async (v) => phoneRows(v)),
 		check('phonelinks', 'Проверить вручную', 'открывается в браузере по нажатию', async (v) => phoneLinkRows(v)),
 	],
-	crypto: [
-		check('wallet', 'Адрес', 'считается на этом компьютере', async (v) => walletRows(v)),
-		check('btc', 'Движение Bitcoin', 'blockstream.info', async (v) => (coinOf(v) === 'Bitcoin' ? bitcoinRows(v) : [])),
+	crypto: [],
+	tx: [
+		check('tx', 'Операция', 'blockstream.info, eth.blockscout.com, tonapi.io, tronscan', (v) => txRows(v)),
+	],
+	gift: [
+		check('gift', 'Подарок Telegram', 'открытая страница t.me', (v) => giftRows(v)),
+		check('giftlinks', 'Ещё о подарке', 'открывается в браузере по нажатию', async (v) => giftLinkRows(v)),
 	],
 	text: [],
 };
+// the checks of one search; for a wallet they depend on the network its address belongs to
+const checksFor = (type, v) => (type === 'crypto' ? walletChecks(coinOf(v)) : CHECKS[type] || []);

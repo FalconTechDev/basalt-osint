@@ -5,7 +5,9 @@ const KINDS = {
 	email: { label: 'Email', icon: 'lucide-mail', example: 'name@example.com', what: 'Почтовый домен, утечки, Gravatar, GitHub' },
 	user: { label: 'Ник', icon: 'lucide-at-sign', example: '@octocat', what: 'Учётные записи, профиль GitHub, ключи' },
 	phone: { label: 'Телефон', icon: 'lucide-phone', example: '+7 900 000-00-00', what: 'Страна, тип номера, ссылки для проверки' },
-	crypto: { label: 'Кошелёк', icon: 'lucide-wallet', example: '1A1zP1eP5QG…', what: 'Сеть по адресу, обозреватель, Bitcoin' },
+	crypto: { label: 'Кошелёк', icon: 'lucide-wallet', example: 'UQ…, 0x…, bc1…, имя.ton', what: 'TON, Bitcoin, Ethereum, Tron: остаток, связи, операции, подарки' },
+	tx: { label: 'Операция', icon: 'lucide-arrow-left-right', example: 'хэш из 64 знаков', what: 'Кто, кому, сколько и когда' },
+	gift: { label: 'Подарок Telegram', icon: 'lucide-gift', example: 't.me/nft/PlushPepe-1', what: 'Владелец, модель, фон, символ' },
 	text: { label: 'Текст', icon: 'lucide-text-search', example: 'любые слова', what: 'Запросы для поисковиков' },
 	photo: { label: 'Фото', icon: 'lucide-image', example: 'JPEG-файл', what: 'Камера, дата, координаты. Без отправки' },
 };
@@ -40,7 +42,8 @@ function link(parent, text, url, cls) {
 // a found value that can itself be looked up
 function pivotOf(text, subject) {
 	const s = String(text).trim().replace(/\.$/, ''), f = detect(s);
-	return (f.type === 'domain' || f.type === 'ip' || f.type === 'email') && f.value !== subject && !(f.type === 'ip' && isLocalIp(f.value)) ? f.value : '';
+	if (f.type === 'gift') return f.value !== subject ? 't.me/nft/' + f.value : '';
+	return ['domain', 'ip', 'email', 'crypto', 'tx'].includes(f.type) && f.value !== subject && !(f.type === 'ip' && isLocalIp(f.value)) ? f.value : '';
 }
 const rowsText = (rows) => rows.map((r) => r[0] + ': ' + r[1] + (r[2] && r[1] !== STATE.no ? ' ' + r[2] : '')).join('\n');
 
@@ -48,7 +51,8 @@ const rowsText = (rows) => rows.map((r) => r[0] + ': ' + r[1] + (r[2] && r[1] !=
 function drawRows(body, rows, view) {
 	const table = body.createDiv({ cls: 'bos-table' });
 	let last = null;
-	for (const [name, text, url, level] of rows) {
+	for (const r of rows) {
+		const [name, text, url, level] = r;
 		const line = table.createDiv({ cls: 'bos-row' + (name === last ? ' is-more' : '') + (level ? ' is-' + level : '') });
 		line.createDiv({ text: name === last ? '' : name, cls: 'bos-k' });
 		const cell = line.createDiv({ cls: 'bos-cell' });
@@ -56,7 +60,8 @@ function drawRows(body, rows, view) {
 		if (level) left.createSpan({ cls: 'bos-dot', attr: { 'aria-label': LEVEL_WORD[level] } });
 		value(left, text);
 		const side = cell.createDiv({ cls: 'bos-cell-side' });
-		const next = pivotOf(text, view.subject);
+		// what the row is about may be a part of its text: a counterparty, an operation
+		const next = pivotOf((r.peer && r.peer.address) || r.find || (url && /^https:\/\/t\.me\/nft\//.test(url) ? url : text), view.subject) || pivotOf(name, view.subject);
 		if (next) tool(side, 'lucide-scan-search', 'Проверить ' + next, () => view.lookup(next));
 		if (url) link(side, 'открыть', url);
 		last = name;
@@ -98,7 +103,15 @@ function drawNames(body, rows, view) {
 	for (const n of notes) body.createDiv({ text: n[0] + ': ' + n[1], cls: 'bos-muted bos-foot' });
 	if (filter) filter.addEventListener('input', () => { const q = filter.value.trim().toLowerCase(); cells.forEach((c, i) => { c.style.display = !q || names[i][1].includes(q) ? '' : 'none'; }); });
 }
-const DRAW = { checks: drawChecks, accounts: drawAccounts, names: drawNames };
+function drawPeers(body, rows, view) {
+	body.addClass('bos-peers');
+	drawRows(body, rows, view);
+	if (!rows.some((r) => r.peer)) return;
+	const graph = button(body.createDiv({ cls: 'bos-peer-actions' }), 'lucide-workflow', 'Граф связей на новую доску');
+	if (!boardsReady()) graph.disabled = true;
+	graph.addEventListener('click', async () => { graph.disabled = true; try { await view.graph(rows); } catch (e) { new Notice('Граф не создан: ' + e.message, 6000); } graph.disabled = false; });
+}
+const DRAW = { checks: drawChecks, accounts: drawAccounts, names: drawNames, peers: drawPeers };
 
 class OsintView extends ItemView {
 	constructor(leaf, plugin) { super(leaf); this.plugin = plugin; }
@@ -120,7 +133,7 @@ class OsintView extends ItemView {
 		this.picker = top.createEl('input', { type: 'file', attr: { accept: 'image/jpeg' } });
 		this.picker.hide();
 		tool(top, 'lucide-image', 'Метаданные фото', () => this.picker.click());
-		tool(top, 'lucide-settings', 'Настройки OSINT', () => new KeysModal(this.plugin).open());
+		tool(top, 'lucide-settings', 'Настройки и ключи', () => this.plugin.openSettings());
 		this.out = page.createDiv({ cls: 'bos-out' });
 		this.input.addEventListener('input', () => this.showKind());
 		this.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.search(); });
@@ -199,6 +212,14 @@ class OsintView extends ItemView {
 		const last = this.plugin.data.last;
 		const ok = !!(last && last.target && this.app.vault.getAbstractFileByPath(last.target));
 		if (ok) { this.quick.show(); this.quick.setAttribute('aria-label', 'Сразу сохранить всё: ' + destLabel(last)); this.quick.setAttribute('title', destLabel(last)); } else this.quick.hide();
+	}
+
+	async graph(rows) {
+		const when = new Date().toLocaleString('ru-RU');
+		await ensureFolder(this.app, 'OSINT');
+		const path = await freePath(this.app, 'OSINT', fileName('Связи ' + this.subject.slice(0, 20)), 'board');
+		await this.app.vault.create(path, '{}');
+		await window.__bsBoard.append(path, graphCards(this.subject, rows, when), {});
 	}
 
 	data(sections) { return { subject: this.subject, kind: KINDS[this.type].label, sections: sections || [...this.sections.values()].filter((s) => s.ready) }; }
@@ -327,9 +348,9 @@ class OsintView extends ItemView {
 		this.showKind();
 		const run = this.start(v, type);
 		if (type === 'ip' && isLocalIp(v)) { this.cards.createDiv({ text: 'Это адрес локальной сети: в открытых реестрах о нём ничего нет, никуда он не отправлен.', cls: 'bos-card bos-note' }); return; }
-		for (const c of CHECKS[type]) this.runCheck(run, c, v);
+		for (const c of checksFor(type, v)) this.runCheck(run, c, v);
 		if (type === 'domain') this.gate(run, v);
-		if (type !== 'crypto') this.queryCard(v, type);
+		if (type !== 'tx' && type !== 'gift') this.queryCard(v, type);
 	}
 
 	async photo(file) {

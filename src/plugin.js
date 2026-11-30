@@ -3,6 +3,7 @@ class OsintPlugin extends Plugin {
 	async onload() {
 		const saved = (await this.loadData()) || {};
 		this.data = { keys: Object.assign({}, saved.keys), last: saved.last || null };
+		Object.assign(KEYS, this.data.keys);
 		this.registerView(VIEW, (leaf) => new OsintView(leaf, this));
 		registerApi(this);
 		this.addRibbonIcon('lucide-radar', 'OSINT', () => this.open());
@@ -14,6 +15,16 @@ class OsintPlugin extends Plugin {
 			if (!text || text.length > 200 || /\n/.test(text)) return;
 			menu.addItem((i) => i.setTitle('Проверить в OSINT').setIcon('lucide-radar').onClick(() => this.check(text)));
 		}));
+	}
+
+	// the button "Настройки" next to the extension opens this
+	openSettings() { new KeysModal(this).open(); }
+
+	async saveKeys(values) {
+		this.data.keys = {};
+		for (const [id] of KEY_FIELDS) { delete KEYS[id]; if (values[id]) this.data.keys[id] = values[id]; }
+		Object.assign(KEYS, this.data.keys);
+		await this.saveData(this.data);
 	}
 
 	// only where and how the last result was saved: never what was searched for
@@ -39,4 +50,4 @@ class OsintPlugin extends Plugin {
 }
 
 module.exports = OsintPlugin;
-module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, chosenChecks, checkList };
+module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };

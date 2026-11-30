@@ -140,16 +140,44 @@ class SaveModal extends Modal {
 	onClose() { this.contentEl.empty(); }
 }
 
+const KEY_FIELDS = [
+	['urlhaus', 'URLhaus', 'Проверка домена по базе вредоносных адресов. Без ключа этот раздел не работает.', 'https://auth.abuse.ch/'],
+	['tonapi', 'TonAPI', 'Кошельки TON и подарки. Необязателен: без него запросы идут по одному в секунду.', 'https://tonconsole.com/'],
+	['urlscan', 'urlscan.io', 'Снимки сайта. Необязателен: без него сервис чаще отвечает «слишком много запросов».', 'https://urlscan.io/user/signup'],
+	['github', 'GitHub', 'Профили и поиск. Необязателен: поднимает лимит запросов. Хватает токена без каких-либо прав.', 'https://github.com/settings/tokens'],
+];
+
+function keyFields(plugin, parent, saved) {
+	const values = Object.assign({}, plugin.data.keys);
+	for (const [id, title, what, where] of KEY_FIELDS) {
+		const f = parent.createDiv({ cls: 'bos-field bos-key' });
+		const head = f.createDiv({ cls: 'bos-key-head' });
+		head.createSpan({ text: title, cls: 'bos-key-name' });
+		head.createSpan({ text: plugin.data.keys[id] ? 'ключ сохранён' : 'не задан', cls: 'bos-key-state' + (plugin.data.keys[id] ? ' is-set' : '') });
+		link(head, 'где получить', where);
+		f.createDiv({ text: what, cls: 'bos-muted' });
+		const line = f.createDiv({ cls: 'bos-key-line' });
+		const input = line.createEl('input', { type: 'password', value: values[id] || '', attr: { spellcheck: 'false', autocomplete: 'off', placeholder: 'вставьте ключ', 'aria-label': 'Ключ ' + title } });
+		input.addEventListener('input', () => { values[id] = input.value.trim(); });
+		tool(line, 'lucide-eye', 'Показать или скрыть', () => { input.type = input.type === 'password' ? 'text' : 'password'; });
+	}
+	parent.createDiv({ text: 'Ключи лежат без шифрования в data.json расширения внутри хранилища: если оно синхронизируется или раздаётся, они уедут вместе с ним. Каждый ключ отправляется только своему сервису.', cls: 'bos-muted bos-foot' });
+	const foot = parent.createDiv({ cls: 'bos-foot-buttons' });
+	button(foot, 'lucide-check', 'Сохранить ключи', 'mod-cta').addEventListener('click', async () => {
+		const bad = Object.values(values).some((v) => v && !/^[\x21-\x7e]{8,4096}$/.test(v));
+		if (bad) { new Notice('В одном из ключей есть пробелы или посторонние знаки'); return; }
+		await plugin.saveKeys(values);
+		new Notice('Ключи сохранены', 2500);
+		if (saved) saved();
+	});
+}
+
 class KeysModal extends Modal {
 	constructor(plugin) { super(plugin.app); this.plugin = plugin; }
 	onOpen() {
 		this.modalEl.addClass('bos-save');
 		this.titleEl.setText('Настройки OSINT');
-		const f = this.contentEl.createDiv({ cls: 'bos-field' });
-		f.createDiv({ text: 'Ключ URLhaus (бесплатный, auth.abuse.ch)', cls: 'bos-label' });
-		const input = f.createEl('input', { type: 'password', value: this.plugin.data.keys.urlhaus || '', attr: { spellcheck: 'false', autocomplete: 'off' } });
-		f.createDiv({ text: 'Хранится без шифрования в data.json расширения внутри хранилища. Если хранилище синхронизируется или раздаётся, ключ уедет вместе с ним.', cls: 'bos-muted' });
-		const foot = this.contentEl.createDiv({ cls: 'bos-foot-buttons' });
-		button(foot, 'lucide-check', 'Сохранить', 'mod-cta').addEventListener('click', async () => { this.plugin.data.keys.urlhaus = input.value.trim(); await this.plugin.saveData(this.plugin.data); this.close(); });
+		keyFields(this.plugin, this.contentEl, () => this.close());
 	}
+	onClose() { this.contentEl.empty(); }
 }

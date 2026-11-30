@@ -1,9 +1,17 @@
 // ---------------------------------------------------------------- public services
+// the user's own keys, filled from the settings; each one goes only to the service that issued it
+const KEYS = {};
+const KEY_HEADERS = { 'api.github.com': ['github', (k) => ({ Authorization: 'Bearer ' + k })], 'tonapi.io': ['tonapi', (k) => ({ Authorization: 'Bearer ' + k })], 'urlscan.io': ['urlscan', (k) => ({ 'API-Key': k })] };
+function keyFor(url) {
+	let host = ''; try { const u = new URL(url); if (u.protocol === 'https:') host = u.hostname; } catch (e) { return {}; }
+	const rule = KEY_HEADERS[host];
+	return rule && KEYS[rule[0]] ? rule[1](KEYS[rule[0]]) : {};
+}
 async function get(url, headers) {
 	let timer;
 	const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('нет ответа за 25 секунд')), 25000); });
 	try {
-		const r = await Promise.race([requestUrl({ url, throw: false, headers: Object.assign({ Accept: 'application/json' }, headers) }), late]);
+		const r = await Promise.race([requestUrl({ url, throw: false, headers: Object.assign({ Accept: 'application/json', 'User-Agent': 'Basalt-OSINT' }, keyFor(url), headers) }), late]);
 		const text = String(r.text || '');
 		let json = null; try { json = JSON.parse(text); } catch (e) { /* not JSON */ }
 		return { status: r.status, json, text };

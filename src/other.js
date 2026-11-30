@@ -143,14 +143,34 @@ const SITES = [
 	// a Telegram name with a public page shows its title and name; an unused one shows only an offer to write to it
 	{ n: 'Telegram', api: (u) => 'https://t.me/' + enc(u), page: (u) => 'https://t.me/' + enc(u), has: (r) => (r.status === 200 && /class="tgme_page_title"/.test(r.text) ? true : null) },
 	{ n: 'Reddit', api: (u) => 'https://www.reddit.com/user/' + enc(u) + '/about.json', page: (u) => 'https://www.reddit.com/user/' + enc(u), has: (r) => (r.status === 404 ? false : r.status === 200 && r.json && r.json.data ? true : null) },
+	// each of these told a real account from a made-up one when it was added
+	...[
+		['RubyGems', 'https://rubygems.org/api/v1/profiles/{}.json', 'https://rubygems.org/profiles/{}'], ['crates.io', 'https://crates.io/api/v1/users/{}', 'https://crates.io/users/{}'], ['Hugging Face', 'https://huggingface.co/api/users/{}/overview', 'https://huggingface.co/{}'],
+		['SourceForge', 'https://sourceforge.net/rest/u/{}/profile', 'https://sourceforge.net/u/{}/profile/'], ['Bitbucket', 'https://api.bitbucket.org/2.0/workspaces/{}', 'https://bitbucket.org/{}/'], ['Gitea', 'https://gitea.com/api/v1/users/{}', 'https://gitea.com/{}'],
+		['WordPress.org', 'https://profiles.wordpress.org/{}/'], ['Codewars', 'https://www.codewars.com/api/v1/users/{}', 'https://www.codewars.com/users/{}'], ['Exercism', 'https://exercism.org/profiles/{}'], ['HackerRank', 'https://www.hackerrank.com/rest/contests/master/hackers/{}/profile', 'https://www.hackerrank.com/profile/{}'], ['AtCoder', 'https://atcoder.jp/users/{}'], ['HackerOne', 'https://hackerone.com/{}'],
+		['Habr', 'https://habr.com/ru/users/{}/'], ['Pikabu', 'https://pikabu.ru/@{}'], ['OK.ru', 'https://ok.ru/{}'], ['Boosty', 'https://api.boosty.to/v1/blog/{}', 'https://boosty.to/{}'], ['Mastodon.social', 'https://mastodon.social/api/v1/accounts/lookup?acct={}', 'https://mastodon.social/@{}'], ['Matrix.org', 'https://matrix.org/_matrix/client/v3/profile/%40{}%3Amatrix.org', 'https://matrix.to/#/@{}:matrix.org'],
+		['Bandcamp', 'https://bandcamp.com/{}'], ['Mixcloud', 'https://api.mixcloud.com/{}/', 'https://www.mixcloud.com/{}/'], ['Vimeo', 'https://vimeo.com/{}'], ['Dailymotion', 'https://api.dailymotion.com/user/{}', 'https://www.dailymotion.com/{}'], ['Flickr', 'https://www.flickr.com/people/{}/'], ['Dribbble', 'https://dribbble.com/{}'], ['Disqus', 'https://disqus.com/by/{}/'],
+		['Minecraft', 'https://api.mojang.com/users/profiles/minecraft/{}', 'https://namemc.com/profile/{}'], ['osu!', 'https://osu.ppy.sh/users/{}'], ['Speedrun.com', 'https://www.speedrun.com/api/v1/users/{}', 'https://www.speedrun.com/users/{}'],
+	].map(([n, api, page]) => ({ n, api: (u) => api.replace('{}', enc(u)), page: (u) => (page || api).replace('{}', enc(u)), has: byStatus })),
+	// the name is part of the address of these: a name with a dot or an underscore cannot exist there
+	...[['LiveJournal', 'https://{}.livejournal.com/'], ['Substack', 'https://{}.substack.com/feed', 'https://{}.substack.com/'], ['itch.io', 'https://{}.itch.io/'], ['Gumroad', 'https://{}.gumroad.com/']]
+		.map(([n, api, page]) => ({ n, host: true, api: (u) => api.replace('{}', u.toLowerCase()), page: (u) => (page || api).replace('{}', u.toLowerCase()), has: byStatus })),
+	{ n: 'Duolingo', api: (u) => 'https://www.duolingo.com/2017-06-30/users?username=' + enc(u), page: (u) => 'https://www.duolingo.com/profile/' + enc(u), has: (r) => (r.status === 200 && r.json && Array.isArray(r.json.users) ? r.json.users.length > 0 : null) },
+	{ n: 'LeetCode', api: (u) => 'https://leetcode.com/graphql?query=' + enc('{matchedUser(username:' + JSON.stringify(u) + '){username}}'), page: (u) => 'https://leetcode.com/u/' + enc(u) + '/', has: (r) => (r.status === 200 && r.json && r.json.data ? !!r.json.data.matchedUser : null) },
+	...['en', 'ru'].map((lang) => ({ n: lang === 'en' ? 'Wikipedia' : 'Википедия', api: (u) => 'https://' + lang + '.wikipedia.org/w/api.php?action=query&list=users&format=json&ususers=' + enc(u), page: (u) => 'https://' + lang + '.wikipedia.org/wiki/User:' + enc(u), has: (r) => { const x = r.status === 200 && r.json && r.json.query && r.json.query.users && r.json.query.users[0]; return x ? !('missing' in x) && !('invalid' in x) : null; } })),
 ];
+// sites that do not tell a script whether an account exists: only a link to look with one's own eyes
+const BY_HAND = [['Instagram', 'https://www.instagram.com/{}/'], ['X (Twitter)', 'https://x.com/{}'], ['TikTok', 'https://www.tiktok.com/@{}'], ['VK', 'https://vk.com/{}'], ['YouTube', 'https://www.youtube.com/@{}'], ['Facebook', 'https://www.facebook.com/{}'], ['Twitch', 'https://www.twitch.tv/{}'], ['Pinterest', 'https://www.pinterest.com/{}/'], ['Tumblr', 'https://{}.tumblr.com/'], ['Medium', 'https://medium.com/@{}'], ['SoundCloud', 'https://soundcloud.com/{}'], ['Last.fm', 'https://www.last.fm/user/{}'], ['Patreon', 'https://www.patreon.com/{}'], ['Linktree', 'https://linktr.ee/{}'], ['Kaggle', 'https://www.kaggle.com/{}'], ['Behance', 'https://www.behance.net/{}'], ['DeviantArt', 'https://www.deviantart.com/{}'], ['PyPI', 'https://pypi.org/user/{}/'], ['npm', 'https://www.npmjs.com/~{}'], ['Replit', 'https://replit.com/@{}'], ['Roblox (поиск)', 'https://www.roblox.com/search/users?keyword={}'], ['Fragment (имя @)', 'https://fragment.com/username/{}']];
+const byHandRows = (u) => BY_HAND.map(([n, page]) => row(n, 'открыть и посмотреть', page.replace('{}', enc(u))));
 async function checkSite(site, user) {
+	if (site.host && !/^[a-z0-9][a-z0-9-]{0,61}$/i.test(user)) return { site: site.n, state: 'no', note: '', url: site.page(user) };
+
 	try {
 		const r = await get(site.api(user)), has = site.has(r);
 		return { site: site.n, state: has === true ? 'yes' : has === false ? 'no' : 'unknown', note: has === null ? 'ответ ' + r.status : '', url: site.page(user) };
 	} catch (e) { return { site: site.n, state: 'unknown', note: e.message, url: site.page(user) }; }
 }
-const accountRows = async (user) => (await pool(SITES, 6, (s) => checkSite(s, user))).map((r) => row(r.site, STATE[r.state] + (r.note ? ' (' + r.note + ')' : ''), r.url));
+const accountRows = async (user) => (await pool(SITES, 8, (s) => checkSite(s, user))).map((r) => row(r.site, STATE[r.state] + (r.note ? ' (' + r.note + ')' : ''), r.url));
 
 async function githubProfileRows(user) {
 	const r = await get('https://api.github.com/users/' + enc(user));
@@ -179,10 +199,5 @@ async function sshKeyRows(user) {
 }
 
 // ---------------------------------------------------------------- wallets
-const EXPLORER = { Bitcoin: 'https://blockstream.info/address/', 'Ethereum и совместимые сети': 'https://etherscan.io/address/', Tron: 'https://tronscan.org/#/address/', Litecoin: 'https://litecoinspace.org/address/', Solana: 'https://solscan.io/account/' };
+const EXPLORER = { TON: 'https://tonviewer.com/', Bitcoin: 'https://blockstream.info/address/', 'Ethereum и совместимые сети': 'https://etherscan.io/address/', Tron: 'https://tronscan.org/#/address/', Litecoin: 'https://litecoinspace.org/address/', Solana: 'https://solscan.io/account/' };
 const walletRows = (a) => { const coin = coinOf(a); return [row('Сеть по виду адреса', coin), row('Обозреватель блоков', 'открыть адрес', EXPLORER[coin] + enc(a))]; };
-async function bitcoinRows(a) {
-	const j = expect(await get('https://blockstream.info/api/address/' + enc(a)));
-	const c = j.chain_stats, btc = (n) => (n / 1e8).toFixed(8).replace(/\.?0+$/, '') + ' BTC';
-	return [row('Остаток', btc(c.funded_txo_sum - c.spent_txo_sum)), row('Получено всего', btc(c.funded_txo_sum)), row('Отправлено всего', btc(c.spent_txo_sum)), row('Операций', c.tx_count)];
-}

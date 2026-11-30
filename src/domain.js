@@ -123,6 +123,78 @@ async function hostRows(domain) {
 	return rows;
 }
 
+// where else the world knows this domain: its place among the most visited and the browsers' built-in HTTPS list
+async function standingRows(domain) {
+	const [rank, hsts] = await Promise.all([get('https://tranco-list.eu/api/ranks/domain/' + enc(domain)).catch(() => null), get('https://hstspreload.org/api/v2/status?domain=' + enc(domain)).catch(() => null)]);
+	const rows = [];
+	const place = rank && rank.json && rank.json.ranks && rank.json.ranks[0];
+	rows.push(row('Рейтинг Tranco', place ? 'место ' + place.rank + ' (' + place.date + ')' : rank && rank.status === 200 ? 'в миллион самых посещаемых не входит' : 'не получено'));
+	rows.push(row('HSTS preload', hsts && hsts.json ? (hsts.json.status === 'preloaded' ? 'в списке браузеров: только HTTPS' : 'не в списке: ' + hsts.json.status) : 'не получено', 'https://hstspreload.org/?domain=' + enc(domain)));
+	return rows;
+}
+
+// TXT records give away which services the owner has connected
+const SERVICES = [[/^google-site-verification=/i, 'Google (Search Console / Workspace)'], [/^yandex-verification:/i, 'Яндекс Вебмастер'], [/^MS=ms/i, 'Microsoft 365'], [/^facebook-domain-verification=/i, 'Meta Business'], [/^apple-domain-verification=/i, 'Apple'], [/^atlassian-domain-verification=/i, 'Atlassian'], [/^docusign=/i, 'DocuSign'], [/^adobe-idp-site-verification=|^adobe-sign-verification=/i, 'Adobe'], [/^stripe-verification=/i, 'Stripe'], [/^zoom[-_]?(domain[-_])?verification|^ZOOM_verify/i, 'Zoom'], [/^slack-domain-verification=/i, 'Slack'], [/^notion[-_]domain[-_]verification/i, 'Notion'], [/^openai-domain-verification=/i, 'OpenAI'], [/^anthropic-domain-verification/i, 'Anthropic'], [/^github-|^_github/i, 'GitHub'], [/^mailru-(domain|verification):?/i, 'Mail.ru'], [/include:_spf\.google\.com/i, 'почта Google'], [/include:spf\.protection\.outlook\.com/i, 'почта Microsoft'], [/include:_spf\.yandex\.net/i, 'почта Яндекса'], [/include:.*sendgrid\.net/i, 'SendGrid'], [/include:.*mailgun\.org/i, 'Mailgun'], [/include:.*mcsv\.net/i, 'Mailchimp'], [/include:.*amazonses\.com/i, 'Amazon SES'], [/include:.*zendesk\.com/i, 'Zendesk']];
+function servicesIn(records) {
+	const out = new Map();
+	for (const r of records) for (const [re, name] of SERVICES) if (re.test(r) && !out.has(name)) out.set(name, row('Сервис', name));
+	return [...out.values()];
+}
+const serviceRows = async (domain) => servicesIn(await txt(domain));
+
+async function neighbourRows(ip) {
+	const r = await get('https://api.hackertarget.com/reverseiplookup/?q=' + enc(ip));
+	if (r.status !== 200 || /API count exceeded|^error/i.test(r.text)) throw badAnswer(r.status === 200 ? 429 : r.status);
+	if (/no (dns )?(a )?records? found/i.test(r.text)) return [];
+	const names = [...new Set(r.text.split('\n').map((x) => x.trim().toLowerCase()).filter((x) => /^[a-z0-9_.-]+\.[a-z0-9-]+$/.test(x)))];
+	const rows = names.slice(0, 300).map((n) => row('Имя', n));
+	if (names.length > 300) rows.push(row('Ещё', names.length - 300));
+	return rows;
+}
+async function domainNeighbourRows(domain) {
+	const ip = (await dns(domain, 'A')).find((x) => !isLocalIp(x));
+	if (!ip) return [];
+	return (await neighbourRows(ip)).filter((r) => r[1] !== domain);
+}
+
+// names that a stranger could pass off as this one: a typo, a missing or doubled letter, a similar sign, another zone
+function lookalikes(domain) {
+	const parts = domain.split('.'), zone = parts.slice(1).join('.'), name = parts[0], out = new Set();
+	const add = (n, z = zone) => { if (n && /^[a-z0-9-]+$/.test(n) && !/^-|-$/.test(n)) out.add(n + '.' + z); };
+	for (const z of ['com', 'net', 'org', 'ru', 'info', 'online', 'site', 'xyz', 'top', 'app', 'io', 'co', 'shop']) add(name, z);
+	for (let i = 0; i < name.length; i++) {
+		add(name.slice(0, i) + name.slice(i + 1));
+		add(name.slice(0, i) + name[i] + name.slice(i));
+		if (i < name.length - 1) add(name.slice(0, i) + name[i + 1] + name[i] + name.slice(i + 2));
+		const like = { o: '0', 0: 'o', l: '1', 1: 'l', i: '1', e: '3', a: '4', s: '5', m: 'rn', w: 'vv' }[name[i]];
+		if (like) add(name.slice(0, i) + like + name.slice(i + 1));
+	}
+	for (const w of ['login', 'secure', 'support', 'pay']) { add(name + '-' + w); add(w + '-' + name); }
+	out.delete(domain);
+	return [...out].slice(0, 90);
+}
+async function lookalikeRows(domain) {
+	const list = lookalikes(domain);
+	let failed = 0;
+	const found = await pool(list, 8, async (name) => { try { const ips = await dns(name, 'A'); return ips.length ? row(name, 'зарегистрирован и отвечает: ' + ips.slice(0, 2).join(', '), '', 'warn') : null; } catch (e) { failed++; return null; } });
+	const rows = found.filter(Boolean);
+	rows.push(row('Проверено', list.length + ' похожих имён' + (failed ? ', без ответа: ' + failed : '') + '. Занятое имя ещё не значит, что оно чужое или вредное'));
+	return rows;
+}
+
+async function routingRows(ip) {
+	const ask = async (call, resource) => (await get('https://stat.ripe.net/data/' + call + '/data.json?resource=' + enc(resource))).json;
+	const [net, abuse] = await Promise.all([ask('network-info', ip), ask('abuse-contact-finder', ip)]);
+	const rows = [], d = (net && net.data) || {};
+	if (d.prefix) rows.push(row('Префикс', d.prefix));
+	for (const asn of (d.asns || []).slice(0, 3)) {
+		const o = await ask('as-overview', 'AS' + asn);
+		rows.push(row('Автономная система', 'AS' + asn + (o && o.data && o.data.holder ? ' · ' + o.data.holder : ''), 'https://bgp.he.net/AS' + Number(asn)));
+	}
+	for (const mail of ((abuse && abuse.data && abuse.data.abuse_contacts) || []).slice(0, 4)) rows.push(row('Куда жаловаться', mail));
+	return rows;
+}
+
 const DISPOSABLE = new Set('10minutemail.com 10minutemail.net 1secmail.com 1secmail.net 1secmail.org 20minutemail.com 33mail.com anonbox.net burnermail.io byom.de discard.email discardmail.com dispostable.com dropmail.me emailondeck.com fakeinbox.com fakemail.net getairmail.com getnada.com grr.la guerrillamail.biz guerrillamail.com guerrillamail.de guerrillamail.net guerrillamail.org inboxkitten.com mail.tm mailcatch.com maildrop.cc mailinator.com mailinator.net mailnesia.com mailsac.com mintemail.com mohmal.com mytemp.email nada.email sharklasers.com spam4.me spambox.us spamgourmet.com temp-mail.io temp-mail.org tempail.com tempinbox.com tempmail.dev tempmail.net tempmailo.com throwawaymail.com tmpmail.net tmpmail.org trash-mail.com trashmail.com trashmail.de trashmail.net wegwerfmail.de yopmail.com yopmail.fr yopmail.net'.split(' '));
 function isDisposable(domain) {
 	const parts = domain.split('.');

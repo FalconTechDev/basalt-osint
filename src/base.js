@@ -3,6 +3,10 @@ const TLD_FILE = /\.(md|txt|png|jpe?g|zip|exe|js|json)$/i;
 function detect(raw) {
 	let s = String(raw || '').trim();
 	if (!s) return { type: 'empty', value: '' };
+	const gift = /^(?:https?:\/\/)?(?:t\.me|telegram\.me)\/nft\/([A-Za-z0-9]{2,60}-\d{1,8})\/?(?:\?.*)?$/i.exec(s);
+	if (gift) return { type: 'gift', value: gift[1] };
+	if (/^(0x)?[0-9a-f]{64}$/i.test(s)) return { type: 'tx', value: s };
+	if (/^[a-z0-9][a-z0-9_-]{0,125}\.ton$/i.test(s)) return { type: 'crypto', value: s.toLowerCase() };
 	if (/^https?:\/\//i.test(s)) { try { s = new URL(s).hostname; } catch (e) { return { type: 'text', value: s }; } }
 	if (/^(\d{1,3}\.){3}\d{1,3}$/.test(s)) return s.split('.').every((n) => +n <= 255) ? { type: 'ip', value: s } : { type: 'text', value: s };
 	if (/^[0-9a-f:]+$/i.test(s) && (s.match(/:/g) || []).length >= 2) return { type: 'ip', value: s.toLowerCase() };
@@ -23,6 +27,7 @@ function detect(raw) {
 
 // the network of a wallet address, judged by its shape only
 function coinOf(s) {
+	if (/^([EU]Q|[k0]Q)[A-Za-z0-9_+\/-]{46}$/.test(s) || /^-?[01]:[0-9a-fA-F]{64}$/.test(s) || /^[a-z0-9][a-z0-9_-]{0,125}\.ton$/i.test(s)) return 'TON';
 	if (/^(bc1[ac-hj-np-z02-9]{11,71}|[13][1-9A-HJ-NP-Za-km-z]{25,34})$/.test(s)) return 'Bitcoin';
 	if (/^0x[0-9a-fA-F]{40}$/.test(s)) return 'Ethereum и совместимые сети';
 	if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s)) return 'Tron';
@@ -82,6 +87,12 @@ function boardCards(subject, kind, sections, when, single) {
 		cards.push({ text: sectionMarkdown(Object.assign({}, s, { rows }), '###'), w: 380, color: worst, parent: 0 });
 	}
 	return cards;
+}
+
+// the wallet in the middle and a card for each of those it dealt with most
+function graphCards(subject, rows, when) {
+	const peers = rows.filter((r) => r.peer).slice(0, 24);
+	return [{ text: '## ' + code(subject) + '\n\nКошелёк · связи на ' + when, w: 460, color: '#c98b59' }, ...peers.map((r) => ({ text: (r.peer.name ? '**' + r.peer.name.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').slice(0, 60) + '**\n\n' : '') + code(r.peer.address) + '\n\n' + r.peer.text.split('; ').join('\n'), w: 320, color: r.peer.scam ? '#e5484d' : '', parent: 0 }))];
 }
 
 // ---------------------------------------------------------------- search queries (nothing is sent until one is opened)

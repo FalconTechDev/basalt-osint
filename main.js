@@ -10,6 +10,10 @@ const TLD_FILE = /\.(md|txt|png|jpe?g|zip|exe|js|json)$/i;
 function detect(raw) {
 	let s = String(raw || '').trim();
 	if (!s) return { type: 'empty', value: '' };
+	const gift = /^(?:https?:\/\/)?(?:t\.me|telegram\.me)\/nft\/([A-Za-z0-9]{2,60}-\d{1,8})\/?(?:\?.*)?$/i.exec(s);
+	if (gift) return { type: 'gift', value: gift[1] };
+	if (/^(0x)?[0-9a-f]{64}$/i.test(s)) return { type: 'tx', value: s };
+	if (/^[a-z0-9][a-z0-9_-]{0,125}\.ton$/i.test(s)) return { type: 'crypto', value: s.toLowerCase() };
 	if (/^https?:\/\//i.test(s)) { try { s = new URL(s).hostname; } catch (e) { return { type: 'text', value: s }; } }
 	if (/^(\d{1,3}\.){3}\d{1,3}$/.test(s)) return s.split('.').every((n) => +n <= 255) ? { type: 'ip', value: s } : { type: 'text', value: s };
 	if (/^[0-9a-f:]+$/i.test(s) && (s.match(/:/g) || []).length >= 2) return { type: 'ip', value: s.toLowerCase() };
@@ -30,6 +34,7 @@ function detect(raw) {
 
 // the network of a wallet address, judged by its shape only
 function coinOf(s) {
+	if (/^([EU]Q|[k0]Q)[A-Za-z0-9_+\/-]{46}$/.test(s) || /^-?[01]:[0-9a-fA-F]{64}$/.test(s) || /^[a-z0-9][a-z0-9_-]{0,125}\.ton$/i.test(s)) return 'TON';
 	if (/^(bc1[ac-hj-np-z02-9]{11,71}|[13][1-9A-HJ-NP-Za-km-z]{25,34})$/.test(s)) return 'Bitcoin';
 	if (/^0x[0-9a-fA-F]{40}$/.test(s)) return 'Ethereum и совместимые сети';
 	if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s)) return 'Tron';
@@ -89,6 +94,12 @@ function boardCards(subject, kind, sections, when, single) {
 		cards.push({ text: sectionMarkdown(Object.assign({}, s, { rows }), '###'), w: 380, color: worst, parent: 0 });
 	}
 	return cards;
+}
+
+// the wallet in the middle and a card for each of those it dealt with most
+function graphCards(subject, rows, when) {
+	const peers = rows.filter((r) => r.peer).slice(0, 24);
+	return [{ text: '## ' + code(subject) + '\n\nКошелёк · связи на ' + when, w: 460, color: '#c98b59' }, ...peers.map((r) => ({ text: (r.peer.name ? '**' + r.peer.name.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').slice(0, 60) + '**\n\n' : '') + code(r.peer.address) + '\n\n' + r.peer.text.split('; ').join('\n'), w: 320, color: r.peer.scam ? '#e5484d' : '', parent: 0 }))];
 }
 
 // ---------------------------------------------------------------- search queries (nothing is sent until one is opened)
@@ -158,11 +169,19 @@ function exif(buf) {
 }
 
 // ---------------------------------------------------------------- public services
+// the user's own keys, filled from the settings; each one goes only to the service that issued it
+const KEYS = {};
+const KEY_HEADERS = { 'api.github.com': ['github', (k) => ({ Authorization: 'Bearer ' + k })], 'tonapi.io': ['tonapi', (k) => ({ Authorization: 'Bearer ' + k })], 'urlscan.io': ['urlscan', (k) => ({ 'API-Key': k })] };
+function keyFor(url) {
+	let host = ''; try { const u = new URL(url); if (u.protocol === 'https:') host = u.hostname; } catch (e) { return {}; }
+	const rule = KEY_HEADERS[host];
+	return rule && KEYS[rule[0]] ? rule[1](KEYS[rule[0]]) : {};
+}
 async function get(url, headers) {
 	let timer;
 	const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('нет ответа за 25 секунд')), 25000); });
 	try {
-		const r = await Promise.race([requestUrl({ url, throw: false, headers: Object.assign({ Accept: 'application/json' }, headers) }), late]);
+		const r = await Promise.race([requestUrl({ url, throw: false, headers: Object.assign({ Accept: 'application/json', 'User-Agent': 'Basalt-OSINT' }, keyFor(url), headers) }), late]);
 		const text = String(r.text || '');
 		let json = null; try { json = JSON.parse(text); } catch (e) { /* not JSON */ }
 		return { status: r.status, json, text };
@@ -382,6 +401,78 @@ async function hostRows(domain) {
 		rows.push(row('Адрес', ip));
 		for (const r of await internetDbRows(ip)) rows.push(r);
 	}
+	return rows;
+}
+
+// where else the world knows this domain: its place among the most visited and the browsers' built-in HTTPS list
+async function standingRows(domain) {
+	const [rank, hsts] = await Promise.all([get('https://tranco-list.eu/api/ranks/domain/' + enc(domain)).catch(() => null), get('https://hstspreload.org/api/v2/status?domain=' + enc(domain)).catch(() => null)]);
+	const rows = [];
+	const place = rank && rank.json && rank.json.ranks && rank.json.ranks[0];
+	rows.push(row('Рейтинг Tranco', place ? 'место ' + place.rank + ' (' + place.date + ')' : rank && rank.status === 200 ? 'в миллион самых посещаемых не входит' : 'не получено'));
+	rows.push(row('HSTS preload', hsts && hsts.json ? (hsts.json.status === 'preloaded' ? 'в списке браузеров: только HTTPS' : 'не в списке: ' + hsts.json.status) : 'не получено', 'https://hstspreload.org/?domain=' + enc(domain)));
+	return rows;
+}
+
+// TXT records give away which services the owner has connected
+const SERVICES = [[/^google-site-verification=/i, 'Google (Search Console / Workspace)'], [/^yandex-verification:/i, 'Яндекс Вебмастер'], [/^MS=ms/i, 'Microsoft 365'], [/^facebook-domain-verification=/i, 'Meta Business'], [/^apple-domain-verification=/i, 'Apple'], [/^atlassian-domain-verification=/i, 'Atlassian'], [/^docusign=/i, 'DocuSign'], [/^adobe-idp-site-verification=|^adobe-sign-verification=/i, 'Adobe'], [/^stripe-verification=/i, 'Stripe'], [/^zoom[-_]?(domain[-_])?verification|^ZOOM_verify/i, 'Zoom'], [/^slack-domain-verification=/i, 'Slack'], [/^notion[-_]domain[-_]verification/i, 'Notion'], [/^openai-domain-verification=/i, 'OpenAI'], [/^anthropic-domain-verification/i, 'Anthropic'], [/^github-|^_github/i, 'GitHub'], [/^mailru-(domain|verification):?/i, 'Mail.ru'], [/include:_spf\.google\.com/i, 'почта Google'], [/include:spf\.protection\.outlook\.com/i, 'почта Microsoft'], [/include:_spf\.yandex\.net/i, 'почта Яндекса'], [/include:.*sendgrid\.net/i, 'SendGrid'], [/include:.*mailgun\.org/i, 'Mailgun'], [/include:.*mcsv\.net/i, 'Mailchimp'], [/include:.*amazonses\.com/i, 'Amazon SES'], [/include:.*zendesk\.com/i, 'Zendesk']];
+function servicesIn(records) {
+	const out = new Map();
+	for (const r of records) for (const [re, name] of SERVICES) if (re.test(r) && !out.has(name)) out.set(name, row('Сервис', name));
+	return [...out.values()];
+}
+const serviceRows = async (domain) => servicesIn(await txt(domain));
+
+async function neighbourRows(ip) {
+	const r = await get('https://api.hackertarget.com/reverseiplookup/?q=' + enc(ip));
+	if (r.status !== 200 || /API count exceeded|^error/i.test(r.text)) throw badAnswer(r.status === 200 ? 429 : r.status);
+	if (/no (dns )?(a )?records? found/i.test(r.text)) return [];
+	const names = [...new Set(r.text.split('\n').map((x) => x.trim().toLowerCase()).filter((x) => /^[a-z0-9_.-]+\.[a-z0-9-]+$/.test(x)))];
+	const rows = names.slice(0, 300).map((n) => row('Имя', n));
+	if (names.length > 300) rows.push(row('Ещё', names.length - 300));
+	return rows;
+}
+async function domainNeighbourRows(domain) {
+	const ip = (await dns(domain, 'A')).find((x) => !isLocalIp(x));
+	if (!ip) return [];
+	return (await neighbourRows(ip)).filter((r) => r[1] !== domain);
+}
+
+// names that a stranger could pass off as this one: a typo, a missing or doubled letter, a similar sign, another zone
+function lookalikes(domain) {
+	const parts = domain.split('.'), zone = parts.slice(1).join('.'), name = parts[0], out = new Set();
+	const add = (n, z = zone) => { if (n && /^[a-z0-9-]+$/.test(n) && !/^-|-$/.test(n)) out.add(n + '.' + z); };
+	for (const z of ['com', 'net', 'org', 'ru', 'info', 'online', 'site', 'xyz', 'top', 'app', 'io', 'co', 'shop']) add(name, z);
+	for (let i = 0; i < name.length; i++) {
+		add(name.slice(0, i) + name.slice(i + 1));
+		add(name.slice(0, i) + name[i] + name.slice(i));
+		if (i < name.length - 1) add(name.slice(0, i) + name[i + 1] + name[i] + name.slice(i + 2));
+		const like = { o: '0', 0: 'o', l: '1', 1: 'l', i: '1', e: '3', a: '4', s: '5', m: 'rn', w: 'vv' }[name[i]];
+		if (like) add(name.slice(0, i) + like + name.slice(i + 1));
+	}
+	for (const w of ['login', 'secure', 'support', 'pay']) { add(name + '-' + w); add(w + '-' + name); }
+	out.delete(domain);
+	return [...out].slice(0, 90);
+}
+async function lookalikeRows(domain) {
+	const list = lookalikes(domain);
+	let failed = 0;
+	const found = await pool(list, 8, async (name) => { try { const ips = await dns(name, 'A'); return ips.length ? row(name, 'зарегистрирован и отвечает: ' + ips.slice(0, 2).join(', '), '', 'warn') : null; } catch (e) { failed++; return null; } });
+	const rows = found.filter(Boolean);
+	rows.push(row('Проверено', list.length + ' похожих имён' + (failed ? ', без ответа: ' + failed : '') + '. Занятое имя ещё не значит, что оно чужое или вредное'));
+	return rows;
+}
+
+async function routingRows(ip) {
+	const ask = async (call, resource) => (await get('https://stat.ripe.net/data/' + call + '/data.json?resource=' + enc(resource))).json;
+	const [net, abuse] = await Promise.all([ask('network-info', ip), ask('abuse-contact-finder', ip)]);
+	const rows = [], d = (net && net.data) || {};
+	if (d.prefix) rows.push(row('Префикс', d.prefix));
+	for (const asn of (d.asns || []).slice(0, 3)) {
+		const o = await ask('as-overview', 'AS' + asn);
+		rows.push(row('Автономная система', 'AS' + asn + (o && o.data && o.data.holder ? ' · ' + o.data.holder : ''), 'https://bgp.he.net/AS' + Number(asn)));
+	}
+	for (const mail of ((abuse && abuse.data && abuse.data.abuse_contacts) || []).slice(0, 4)) rows.push(row('Куда жаловаться', mail));
 	return rows;
 }
 
@@ -734,14 +825,34 @@ const SITES = [
 	// a Telegram name with a public page shows its title and name; an unused one shows only an offer to write to it
 	{ n: 'Telegram', api: (u) => 'https://t.me/' + enc(u), page: (u) => 'https://t.me/' + enc(u), has: (r) => (r.status === 200 && /class="tgme_page_title"/.test(r.text) ? true : null) },
 	{ n: 'Reddit', api: (u) => 'https://www.reddit.com/user/' + enc(u) + '/about.json', page: (u) => 'https://www.reddit.com/user/' + enc(u), has: (r) => (r.status === 404 ? false : r.status === 200 && r.json && r.json.data ? true : null) },
+	// each of these told a real account from a made-up one when it was added
+	...[
+		['RubyGems', 'https://rubygems.org/api/v1/profiles/{}.json', 'https://rubygems.org/profiles/{}'], ['crates.io', 'https://crates.io/api/v1/users/{}', 'https://crates.io/users/{}'], ['Hugging Face', 'https://huggingface.co/api/users/{}/overview', 'https://huggingface.co/{}'],
+		['SourceForge', 'https://sourceforge.net/rest/u/{}/profile', 'https://sourceforge.net/u/{}/profile/'], ['Bitbucket', 'https://api.bitbucket.org/2.0/workspaces/{}', 'https://bitbucket.org/{}/'], ['Gitea', 'https://gitea.com/api/v1/users/{}', 'https://gitea.com/{}'],
+		['WordPress.org', 'https://profiles.wordpress.org/{}/'], ['Codewars', 'https://www.codewars.com/api/v1/users/{}', 'https://www.codewars.com/users/{}'], ['Exercism', 'https://exercism.org/profiles/{}'], ['HackerRank', 'https://www.hackerrank.com/rest/contests/master/hackers/{}/profile', 'https://www.hackerrank.com/profile/{}'], ['AtCoder', 'https://atcoder.jp/users/{}'], ['HackerOne', 'https://hackerone.com/{}'],
+		['Habr', 'https://habr.com/ru/users/{}/'], ['Pikabu', 'https://pikabu.ru/@{}'], ['OK.ru', 'https://ok.ru/{}'], ['Boosty', 'https://api.boosty.to/v1/blog/{}', 'https://boosty.to/{}'], ['Mastodon.social', 'https://mastodon.social/api/v1/accounts/lookup?acct={}', 'https://mastodon.social/@{}'], ['Matrix.org', 'https://matrix.org/_matrix/client/v3/profile/%40{}%3Amatrix.org', 'https://matrix.to/#/@{}:matrix.org'],
+		['Bandcamp', 'https://bandcamp.com/{}'], ['Mixcloud', 'https://api.mixcloud.com/{}/', 'https://www.mixcloud.com/{}/'], ['Vimeo', 'https://vimeo.com/{}'], ['Dailymotion', 'https://api.dailymotion.com/user/{}', 'https://www.dailymotion.com/{}'], ['Flickr', 'https://www.flickr.com/people/{}/'], ['Dribbble', 'https://dribbble.com/{}'], ['Disqus', 'https://disqus.com/by/{}/'],
+		['Minecraft', 'https://api.mojang.com/users/profiles/minecraft/{}', 'https://namemc.com/profile/{}'], ['osu!', 'https://osu.ppy.sh/users/{}'], ['Speedrun.com', 'https://www.speedrun.com/api/v1/users/{}', 'https://www.speedrun.com/users/{}'],
+	].map(([n, api, page]) => ({ n, api: (u) => api.replace('{}', enc(u)), page: (u) => (page || api).replace('{}', enc(u)), has: byStatus })),
+	// the name is part of the address of these: a name with a dot or an underscore cannot exist there
+	...[['LiveJournal', 'https://{}.livejournal.com/'], ['Substack', 'https://{}.substack.com/feed', 'https://{}.substack.com/'], ['itch.io', 'https://{}.itch.io/'], ['Gumroad', 'https://{}.gumroad.com/']]
+		.map(([n, api, page]) => ({ n, host: true, api: (u) => api.replace('{}', u.toLowerCase()), page: (u) => (page || api).replace('{}', u.toLowerCase()), has: byStatus })),
+	{ n: 'Duolingo', api: (u) => 'https://www.duolingo.com/2017-06-30/users?username=' + enc(u), page: (u) => 'https://www.duolingo.com/profile/' + enc(u), has: (r) => (r.status === 200 && r.json && Array.isArray(r.json.users) ? r.json.users.length > 0 : null) },
+	{ n: 'LeetCode', api: (u) => 'https://leetcode.com/graphql?query=' + enc('{matchedUser(username:' + JSON.stringify(u) + '){username}}'), page: (u) => 'https://leetcode.com/u/' + enc(u) + '/', has: (r) => (r.status === 200 && r.json && r.json.data ? !!r.json.data.matchedUser : null) },
+	...['en', 'ru'].map((lang) => ({ n: lang === 'en' ? 'Wikipedia' : 'Википедия', api: (u) => 'https://' + lang + '.wikipedia.org/w/api.php?action=query&list=users&format=json&ususers=' + enc(u), page: (u) => 'https://' + lang + '.wikipedia.org/wiki/User:' + enc(u), has: (r) => { const x = r.status === 200 && r.json && r.json.query && r.json.query.users && r.json.query.users[0]; return x ? !('missing' in x) && !('invalid' in x) : null; } })),
 ];
+// sites that do not tell a script whether an account exists: only a link to look with one's own eyes
+const BY_HAND = [['Instagram', 'https://www.instagram.com/{}/'], ['X (Twitter)', 'https://x.com/{}'], ['TikTok', 'https://www.tiktok.com/@{}'], ['VK', 'https://vk.com/{}'], ['YouTube', 'https://www.youtube.com/@{}'], ['Facebook', 'https://www.facebook.com/{}'], ['Twitch', 'https://www.twitch.tv/{}'], ['Pinterest', 'https://www.pinterest.com/{}/'], ['Tumblr', 'https://{}.tumblr.com/'], ['Medium', 'https://medium.com/@{}'], ['SoundCloud', 'https://soundcloud.com/{}'], ['Last.fm', 'https://www.last.fm/user/{}'], ['Patreon', 'https://www.patreon.com/{}'], ['Linktree', 'https://linktr.ee/{}'], ['Kaggle', 'https://www.kaggle.com/{}'], ['Behance', 'https://www.behance.net/{}'], ['DeviantArt', 'https://www.deviantart.com/{}'], ['PyPI', 'https://pypi.org/user/{}/'], ['npm', 'https://www.npmjs.com/~{}'], ['Replit', 'https://replit.com/@{}'], ['Roblox (поиск)', 'https://www.roblox.com/search/users?keyword={}'], ['Fragment (имя @)', 'https://fragment.com/username/{}']];
+const byHandRows = (u) => BY_HAND.map(([n, page]) => row(n, 'открыть и посмотреть', page.replace('{}', enc(u))));
 async function checkSite(site, user) {
+	if (site.host && !/^[a-z0-9][a-z0-9-]{0,61}$/i.test(user)) return { site: site.n, state: 'no', note: '', url: site.page(user) };
+
 	try {
 		const r = await get(site.api(user)), has = site.has(r);
 		return { site: site.n, state: has === true ? 'yes' : has === false ? 'no' : 'unknown', note: has === null ? 'ответ ' + r.status : '', url: site.page(user) };
 	} catch (e) { return { site: site.n, state: 'unknown', note: e.message, url: site.page(user) }; }
 }
-const accountRows = async (user) => (await pool(SITES, 6, (s) => checkSite(s, user))).map((r) => row(r.site, STATE[r.state] + (r.note ? ' (' + r.note + ')' : ''), r.url));
+const accountRows = async (user) => (await pool(SITES, 8, (s) => checkSite(s, user))).map((r) => row(r.site, STATE[r.state] + (r.note ? ' (' + r.note + ')' : ''), r.url));
 
 async function githubProfileRows(user) {
 	const r = await get('https://api.github.com/users/' + enc(user));
@@ -770,13 +881,406 @@ async function sshKeyRows(user) {
 }
 
 // ---------------------------------------------------------------- wallets
-const EXPLORER = { Bitcoin: 'https://blockstream.info/address/', 'Ethereum и совместимые сети': 'https://etherscan.io/address/', Tron: 'https://tronscan.org/#/address/', Litecoin: 'https://litecoinspace.org/address/', Solana: 'https://solscan.io/account/' };
+const EXPLORER = { TON: 'https://tonviewer.com/', Bitcoin: 'https://blockstream.info/address/', 'Ethereum и совместимые сети': 'https://etherscan.io/address/', Tron: 'https://tronscan.org/#/address/', Litecoin: 'https://litecoinspace.org/address/', Solana: 'https://solscan.io/account/' };
 const walletRows = (a) => { const coin = coinOf(a); return [row('Сеть по виду адреса', coin), row('Обозреватель блоков', 'открыть адрес', EXPLORER[coin] + enc(a))]; };
-async function bitcoinRows(a) {
-	const j = expect(await get('https://blockstream.info/api/address/' + enc(a)));
-	const c = j.chain_stats, btc = (n) => (n / 1e8).toFixed(8).replace(/\.?0+$/, '') + ' BTC';
-	return [row('Остаток', btc(c.funded_txo_sum - c.spent_txo_sum)), row('Получено всего', btc(c.funded_txo_sum)), row('Отправлено всего', btc(c.spent_txo_sum)), row('Операций', c.tx_count)];
+
+// ---------------------------------------------------------------- blockchains: public ledgers, read only
+// What a ledger shows is who sent what to which address and when. Who stands behind an address it does not say:
+// a name here is only what the explorer itself has labelled.
+const clip = (s, n) => { const t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
+const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ');
+// whole units from a string of the smallest ones, without losing digits of big numbers
+function units(raw, decimals, places = 6) {
+	let n; try { n = BigInt(String(raw).split('.')[0]); } catch (e) { return '0'; }
+	const sign = n < 0n ? '-' : ''; if (n < 0n) n = -n;
+	const base = 10n ** BigInt(decimals), whole = (n / base).toString(), part = (n % base).toString().padStart(decimals, '0').slice(0, places).replace(/0+$/, '');
+	return sign + whole + (part ? '.' + part : '');
 }
+
+// who the wallet dealt with: moves are [{peer, name, in, amount (BigInt, smallest units), scam}]
+function tally(moves) {
+	const by = new Map();
+	for (const m of moves) {
+		if (!m.peer) continue;
+		let p = by.get(m.peer);
+		if (!p) by.set(m.peer, (p = { peer: m.peer, name: '', inN: 0, outN: 0, inSum: 0n, outSum: 0n, scam: false }));
+		if (m.name) p.name = m.name;
+		if (m.scam) p.scam = true;
+		if (m.in) { p.inN++; p.inSum += m.amount; } else { p.outN++; p.outSum += m.amount; }
+	}
+	return [...by.values()].sort((a, b) => b.inN + b.outN - (a.inN + a.outN) || (b.inSum + b.outSum > a.inSum + a.outSum ? 1 : -1));
+}
+function peerRows(moves, decimals, symbol, link) {
+	return tally(moves).slice(0, 40).map((p) => {
+		const parts = [];
+		if (p.inN) parts.push('получено от него: ' + p.inN + ' раз, ' + units(p.inSum, decimals) + ' ' + symbol);
+		if (p.outN) parts.push('отправлено ему: ' + p.outN + ' раз, ' + units(p.outSum, decimals) + ' ' + symbol);
+		const r = row(p.peer, (p.name ? p.name + ' · ' : '') + parts.join('; ') + (p.scam ? ' · помечен обозревателем как мошеннический' : ''), link(p.peer), p.scam ? 'bad' : undefined);
+		r.peer = { address: p.peer, name: p.name, scam: p.scam, text: parts.join('; ') };
+		return r;
+	});
+}
+
+// ---------------------------------------------------------------- TON
+function crc16(bytes) {
+	let crc = 0;
+	for (const b of bytes) { crc ^= b << 8; for (let i = 0; i < 8; i++) crc = (crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1) & 0xffff; }
+	return crc;
+}
+// "0:ab12…" as wallets show it (UQ…, the non-bounceable form)
+function tonFriendly(raw) {
+	const m = /^(-?[01]):([0-9a-fA-F]{64})$/.exec(String(raw || ''));
+	if (!m) return String(raw || '');
+	const b = new Uint8Array(36);
+	b[0] = 0x51; b[1] = m[1] === '-1' ? 0xff : Number(m[1]);
+	for (let i = 0; i < 32; i++) b[2 + i] = parseInt(m[2].substr(i * 2, 2), 16);
+	const crc = crc16(b.subarray(0, 34));
+	b[34] = crc >> 8; b[35] = crc & 255;
+	return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_');
+}
+const tonLink = (a) => 'https://tonviewer.com/' + enc(a);
+
+// without a key TonAPI allows about one request a second: they go one after another
+let tonLine = Promise.resolve(), tonLast = 0;
+const sleepFor = (ms) => new Promise((r) => setTimeout(r, ms));
+function tonGet(path) {
+	const job = tonLine.then(async () => {
+		for (let attempt = 0; ; attempt++) {
+			const gap = (KEYS.tonapi ? 150 : 1150) - (Date.now() - tonLast);
+			if (gap > 0) await sleepFor(gap);
+			const r = await get('https://tonapi.io/v2/' + path);
+			tonLast = Date.now();
+			if (r.status !== 429 || attempt >= 3) return r;
+			await sleepFor(1500 * (attempt + 1));
+		}
+	});
+	tonLine = job.catch(() => {});
+	return job;
+}
+// the address behind what was typed (a .ton name is looked up), once per search
+function tonAddress(ctx, v) {
+	if (!/\.ton$/i.test(v)) return Promise.resolve(v);
+	if (!ctx.ton) {
+		ctx.ton = tonGet('dns/' + enc(v.toLowerCase()) + '/resolve').then((r) => {
+			const a = r.json && r.json.wallet && r.json.wallet.address;
+			if (!a) throw new Error(r.status === 404 ? 'такого .ton-имени нет' : 'имя не ведёт к кошельку');
+			return typeof a === 'string' ? a : a.address;
+		});
+		ctx.ton.catch(() => { ctx.ton = null; });
+	}
+	return ctx.ton;
+}
+const tonOk = (r) => { if (r.status === 404) throw new Error('такого адреса TonAPI не знает'); return expect(r); };
+
+async function tonAccountRows(ctx, v) {
+	const a = await tonAddress(ctx, v), j = tonOk(await tonGet('accounts/' + enc(a))), rows = [];
+	const add = (k, val, l, level) => { if (val) rows.push(row(k, val, l, level)); };
+	if (j.is_scam) add('Внимание', 'TonAPI помечает этот адрес как мошеннический', '', 'bad');
+	add('Адрес', tonFriendly(j.address), tonLink(j.address));
+	add('Служебная запись', j.address);
+	add('Метка обозревателя', j.name);
+	add('Остаток', units(j.balance, 9) + ' TON');
+	add('Состояние', j.status);
+	add('Тип', (j.interfaces || []).join(', ') || (j.is_wallet ? 'кошелёк' : ''));
+	add('Последняя активность', j.last_activity && day(j.last_activity));
+	const names = await tonGet('accounts/' + enc(a) + '/dns/backresolve');
+	for (const d of (names.json && names.json.domains) || []) add('Имя в сети', d);
+	return rows;
+}
+async function tonTokenRows(ctx, v) {
+	const j = tonOk(await tonGet('accounts/' + enc(await tonAddress(ctx, v)) + '/jettons'));
+	return (j.balances || []).filter((b) => b.balance !== '0').slice(0, 100).map((b) => {
+		const t = b.jetton || {}, doubt = t.verification === 'blacklist';
+		return row(clip(t.symbol || t.name || '?', 24), units(b.balance, t.decimals === undefined ? 9 : t.decimals) + ' · ' + clip(t.name, 60) + (doubt ? ' · в чёрном списке' : t.verification === 'whitelist' ? ' · проверенный' : ''), tonLink(t.address), doubt ? 'bad' : undefined);
+	});
+}
+
+// Telegram keeps three kinds of things on TON: collectible gifts, user names and anonymous numbers
+const traits = (meta) => ((meta && meta.attributes) || []).map((x) => x.trait_type + ': ' + x.value).join(' · ');
+const giftSlug = (name) => { const m = /^(.+?)\s*#(\d+)$/.exec(String(name || '')); return m ? m[1].replace(/[^A-Za-z0-9]/g, '') + '-' + m[2] : ''; };
+function nftKind(item) {
+	const meta = item.metadata || {}, col = (item.collection && item.collection.name) || '';
+	if (/nft\.fragment\.com\/gift\//i.test(String(meta.image || '') + String(meta.lottie || '')) && giftSlug(meta.name)) return 'gift';
+	if (/telegram usernames/i.test(col)) return 'username';
+	if (/anonymous telegram numbers/i.test(col)) return 'number';
+	return 'other';
+}
+function nftRows(items) {
+	const order = { gift: 0, username: 1, number: 2, other: 3 };
+	const label = { gift: 'Подарок Telegram', username: 'Имя Telegram', number: 'Анонимный номер', other: 'NFT' };
+	return items.map((it) => ({ it, kind: nftKind(it) })).sort((a, b) => order[a.kind] - order[b.kind]).map(({ it, kind }) => {
+		const meta = it.metadata || {}, name = clip(meta.name || it.dns || 'без названия', 80), col = (it.collection && it.collection.name) || '';
+		const doubt = it.trust === 'blacklist';
+		const text = name + (kind === 'gift' ? ' · ' + traits(meta) : kind === 'other' && col ? ' · коллекция ' + clip(col, 50) : '') + (it.sale ? ' · выставлен на продажу' : '') + (doubt ? ' · в чёрном списке (часто это рекламная рассылка)' : '');
+		return row(label[kind], text, kind === 'gift' ? 'https://t.me/nft/' + giftSlug(meta.name) : tonLink(it.address), doubt ? 'warn' : undefined);
+	});
+}
+async function tonNftRows(ctx, v) {
+	const a = enc(await tonAddress(ctx, v)), all = [];
+	for (let offset = 0; offset < 600; offset += 200) {
+		const j = tonOk(await tonGet('accounts/' + a + '/nfts?limit=200&offset=' + offset + '&indirect_ownership=true'));
+		all.push(...(j.nft_items || []));
+		if ((j.nft_items || []).length < 200) break;
+	}
+	const rows = nftRows(all), gifts = all.filter((i) => nftKind(i) === 'gift').length;
+	if (all.length) rows.unshift(row('Всего', all.length + (all.length >= 600 ? '+' : '') + ', из них подарков Telegram: ' + gifts));
+	return rows;
+}
+
+// the last operations, fetched once for both cards
+function tonEvents(ctx, v) {
+	if (!ctx.events) {
+		ctx.events = (async () => { const a = await tonAddress(ctx, v); const me = tonOk(await tonGet('accounts/' + enc(a))).address; return { me, events: tonOk(await tonGet('accounts/' + enc(a) + '/events?limit=100')).events || [] }; })();
+		ctx.events.catch(() => { ctx.events = null; });
+	}
+	return ctx.events;
+}
+function tonMoves(me, events) {
+	const moves = [];
+	for (const e of events) for (const act of e.actions || []) {
+		const body = act[act.type] || {}, from = body.sender, to = body.recipient;
+		if (!from || !to || act.status === 'failed') continue;
+		const incoming = to.address === me, other = incoming ? from : to;
+		if (other.address === me) continue;
+		moves.push({ time: e.timestamp, type: act.type, in: incoming, peer: tonFriendly(other.address), name: other.name || '', scam: !!(other.is_scam || e.is_scam), amount: act.type === 'TonTransfer' ? BigInt(body.amount || 0) : 0n, jetton: act.type === 'JettonTransfer' && body.jetton ? units(body.amount || 0, body.jetton.decimals === undefined ? 9 : body.jetton.decimals) + ' ' + clip(body.jetton.symbol, 16) : '', item: act.type === 'NftItemTransfer' ? tonFriendly(body.nft) : '', comment: body.comment || '' });
+	}
+	return moves;
+}
+async function tonHistoryRows(ctx, v) {
+	const { me, events } = await tonEvents(ctx, v);
+	return tonMoves(me, events).slice(0, 80).map((m) => {
+		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + m.item : m.type);
+		const r = row(day(m.time), (m.in ? '← получено ' : '→ отправлено ') + what + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.comment ? ' · «' + clip(m.comment, 90) + '»' : ''), tonLink(m.peer), m.scam ? 'warn' : undefined);
+		r.find = m.peer;
+		return r;
+	});
+}
+async function tonPeerRows(ctx, v) {
+	const { me, events } = await tonEvents(ctx, v);
+	return peerRows(tonMoves(me, events), 9, 'TON', tonLink);
+}
+
+// ---------------------------------------------------------------- Telegram gifts by their public page
+const plain = (html) => String(html).replace(/<mark>/g, ' (').replace(/<\/mark>/g, ')').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&nbsp;| /g, ' ').replace(/\s+/g, ' ').trim();
+const GIFT_FIELDS = { Owner: 'Владелец', Model: 'Модель', Backdrop: 'Фон', Symbol: 'Символ', Quantity: 'Выпущено', 'Original Details': 'Как подарен', Value: 'Оценка', Availability: 'Наличие', 'Gifted by': 'Подарил', 'Hosted on': 'Хранится' };
+function giftPage(html, slug) {
+	const title = (/<meta property="og:title" content="([^"]*)"/.exec(html) || [])[1];
+	const rows = [];
+	for (const m of html.matchAll(/<tr>\s*<th>([\s\S]*?)<\/th>\s*<td[^>]*>([\s\S]*?)<\/td>/g)) {
+		const key = plain(m[1]), text = plain(m[2]);
+		if (!text) continue;
+		const href = (/href="(https:\/\/(?:t\.me|tonviewer\.com|tonscan\.org)\/[^"\s<>]+)"/.exec(m[2]) || [])[1];
+		const r = row(GIFT_FIELDS[key] || key, text, href);
+		const address = (/(?:tonviewer\.com|tonscan\.org\/address)\/([EU]Q[A-Za-z0-9_-]{46})/.exec(m[2]) || [])[1];
+		if (address) r.find = address;
+		rows.push(r);
+	}
+	return rows.length ? [row('Подарок', plain(title || slug), 'https://t.me/nft/' + slug), ...rows] : [];
+}
+async function giftRows(slug) {
+	const r = await get('https://t.me/nft/' + enc(slug), { Accept: 'text/html' });
+	if (r.status !== 200) throw badAnswer(r.status);
+	return giftPage(r.text, slug);
+}
+const giftLinkRows = (slug) => { const name = slug.split('-')[0]; return [row('Картинка', 'открыть изображение подарка', 'https://nft.fragment.com/gift/' + enc(slug.toLowerCase()) + '.webp'), row('Соседние номера', name + '-1, ' + name + '-2 …: измените номер в строке поиска'), row('Рынок', 'подарки на Fragment', 'https://fragment.com/gifts')]; };
+
+// ---------------------------------------------------------------- Bitcoin and Litecoin
+const UTXO = { Bitcoin: { api: 'https://blockstream.info/api/', page: 'https://blockstream.info/address/', symbol: 'BTC' }, Litecoin: { api: 'https://litecoinspace.org/api/', page: 'https://litecoinspace.org/address/', symbol: 'LTC' } };
+function utxoTxs(ctx, coin, a) {
+	if (!ctx.txs) {
+		ctx.txs = (async () => {
+			const all = [];
+			let url = UTXO[coin].api + 'address/' + enc(a) + '/txs';
+			for (let page = 0; page < 4; page++) {
+				const list = expect(await get(url));
+				all.push(...list);
+				const confirmed = list.filter((t) => t.status && t.status.confirmed);
+				if (confirmed.length < 25) break;
+				url = UTXO[coin].api + 'address/' + enc(a) + '/txs/chain/' + enc(confirmed[confirmed.length - 1].txid);
+			}
+			return all;
+		})();
+		ctx.txs.catch(() => { ctx.txs = null; });
+	}
+	return ctx.txs;
+}
+// In these ledgers one operation has many senders and receivers. For money going out the receivers are counted,
+// for money coming in the senders; change returning to the same address is left out.
+function utxoFlows(a, txs) {
+	const moves = [], history = [];
+	for (const t of txs) {
+		const ins = (t.vin || []).map((i) => i.prevout).filter(Boolean), outs = t.vout || [];
+		const sum = (list) => list.reduce((n, o) => n + BigInt(o.value || 0), 0n);
+		const spent = sum(ins.filter((o) => o.scriptpubkey_address === a)), got = sum(outs.filter((o) => o.scriptpubkey_address === a)), net = got - spent;
+		const incoming = net > 0n;
+		const others = incoming ? ins : outs;
+		const peers = new Map();
+		for (const o of others) { const p = o.scriptpubkey_address; if (p && p !== a) peers.set(p, (peers.get(p) || 0n) + BigInt(o.value || 0)); }
+		for (const [peer, value] of peers) moves.push({ peer, in: incoming, amount: incoming ? (peers.size === 1 ? net : 0n) : value });
+		history.push({ time: t.status && t.status.block_time, id: t.txid, net, peers: [...peers.keys()] });
+	}
+	return { moves, history };
+}
+async function utxoHistoryRows(ctx, coin, a) {
+	const { history } = utxoFlows(a, await utxoTxs(ctx, coin, a));
+	return history.slice(0, 80).map((h) => {
+		const r = row(h.time ? day(h.time) : 'ждёт подтверждения', (h.net > 0n ? '← получено ' : '→ отправлено ') + units(h.net < 0n ? -h.net : h.net, 8, 8) + ' ' + UTXO[coin].symbol + ' · адресов на другой стороне: ' + h.peers.length, (coin === 'Bitcoin' ? 'https://blockstream.info/tx/' : 'https://litecoinspace.org/tx/') + enc(h.id));
+		r.find = h.id;
+		return r;
+	});
+}
+async function utxoPeerRows(ctx, coin, a) {
+	const { moves } = utxoFlows(a, await utxoTxs(ctx, coin, a));
+	const rows = peerRows(moves, 8, UTXO[coin].symbol, (p) => UTXO[coin].page + enc(p));
+	if (rows.length) rows.push(row('Как считано', 'суммы входящих указаны только там, где отправитель один: иначе их доли в операции неизвестны'));
+	return rows;
+}
+async function utxoAccountRows(coin, a) {
+	const j = expect(await get(UTXO[coin].api + 'address/' + enc(a))), c = j.chain_stats, s = ' ' + UTXO[coin].symbol;
+	return [row('Остаток', units(BigInt(c.funded_txo_sum) - BigInt(c.spent_txo_sum), 8, 8) + s), row('Получено всего', units(c.funded_txo_sum, 8, 8) + s), row('Отправлено всего', units(c.spent_txo_sum, 8, 8) + s), row('Операций', c.tx_count)];
+}
+
+// ---------------------------------------------------------------- Ethereum (Blockscout)
+const ETH_API = 'https://eth.blockscout.com/api/v2/';
+const ethLink = (a) => 'https://eth.blockscout.com/address/' + enc(a);
+async function ethAccountRows(a) {
+	const j = expect(await get(ETH_API + 'addresses/' + enc(a))), rows = [];
+	const add = (k, v, l, level) => { if (v) rows.push(row(k, v, l, level)); };
+	if (j.is_scam) add('Внимание', 'обозреватель помечает этот адрес как мошеннический', '', 'bad');
+	add('Остаток', units(j.coin_balance || 0, 18) + ' ETH'); add('Имя ENS', j.ens_domain_name); add('Метка обозревателя', j.name);
+	add('Тип', j.is_contract ? (j.proxy_type === 'eip7702' ? 'кошелёк с делегированным кодом (EIP-7702)' : 'смарт-контракт') : 'обычный адрес');
+	for (const t of j.public_tags || []) add('Метка', t.display_name || t.label);
+	add('Создатель контракта', j.creator_address_hash, j.creator_address_hash && ethLink(j.creator_address_hash));
+	return rows;
+}
+function ethTxs(ctx, a) {
+	if (!ctx.txs) { ctx.txs = get(ETH_API + 'addresses/' + enc(a) + '/transactions').then((r) => expect(r).items || []); ctx.txs.catch(() => { ctx.txs = null; }); }
+	return ctx.txs;
+}
+function ethMoves(a, txs) {
+	const me = a.toLowerCase(), moves = [];
+	for (const t of txs) {
+		const from = t.from || {}, to = t.to || {}, incoming = String(to.hash || '').toLowerCase() === me, other = incoming ? from : to;
+		if (!other.hash || other.hash.toLowerCase() === me) continue;
+		moves.push({ time: Math.floor(Date.parse(t.timestamp) / 1000), in: incoming, peer: other.hash, name: other.ens_domain_name || other.name || '', scam: !!other.is_scam, amount: BigInt(t.value || 0), method: t.method || '', id: t.hash });
+	}
+	return moves;
+}
+async function ethHistoryRows(ctx, a) {
+	return ethMoves(a, await ethTxs(ctx, a)).slice(0, 50).map((m) => { const r = row(m.time ? day(m.time) : 'ждёт', (m.in ? '← ' : '→ ') + units(m.amount, 18) + ' ETH' + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.method ? ' · ' + clip(m.method, 30) : ''), 'https://eth.blockscout.com/tx/' + enc(m.id), m.scam ? 'warn' : undefined); r.find = m.id; return r; });
+}
+const ethPeerRows = async (ctx, a) => peerRows(ethMoves(a, await ethTxs(ctx, a)), 18, 'ETH', ethLink);
+async function ethTokenRows(a) {
+	const j = expect(await get(ETH_API + 'addresses/' + enc(a) + '/token-transfers?type=ERC-20'));
+	return (j.items || []).slice(0, 50).map((t) => { const token = t.token || {}, incoming = String((t.to || {}).hash || '').toLowerCase() === a.toLowerCase(), other = (incoming ? t.from : t.to) || {}; const r = row(String(t.timestamp || '').slice(0, 16).replace('T', ' '), (incoming ? '← ' : '→ ') + units((t.total && t.total.value) || 0, Number((t.total && t.total.decimals) || token.decimals || 0)) + ' ' + clip(token.symbol, 16) + (incoming ? ' от ' : ' на ') + (other.ens_domain_name || other.name || other.hash), other.hash && ethLink(other.hash)); r.find = other.hash; return r; });
+}
+
+// ---------------------------------------------------------------- Tron and Solana
+const tronLink = (a) => 'https://tronscan.org/#/address/' + enc(a);
+async function tronAccountRows(a) {
+	const d = (expect(await get('https://api.trongrid.io/v1/accounts/' + enc(a))).data || [])[0];
+	if (!d) return [];
+	const rows = [row('Остаток', units(d.balance || 0, 6) + ' TRX')];
+	if (d.create_time) rows.push(row('Создан', day(d.create_time / 1000)));
+	if (d.latest_opration_time) rows.push(row('Последняя операция', day(d.latest_opration_time / 1000)));
+	const tokens = (d.trc20 || []).length;
+	if (tokens) rows.push(row('Токенов TRC-20', tokens));
+	return rows;
+}
+async function tronTransfers(ctx, a) {
+	if (!ctx.txs) {
+		ctx.txs = get('https://apilist.tronscanapi.com/api/filter/trc20/transfers?relatedAddress=' + enc(a) + '&limit=50&start=0').then((r) => expect(r).token_transfers || []);
+		ctx.txs.catch(() => { ctx.txs = null; });
+	}
+	return ctx.txs;
+}
+function tronMoves(a, list) {
+	return list.map((t) => { const incoming = t.to_address === a, info = t.tokenInfo || {}, tag = incoming ? t.from_address_tag : t.to_address_tag; return { time: Math.floor((t.block_ts || 0) / 1000), in: incoming, peer: incoming ? t.from_address : t.to_address, name: (tag && (tag.from_address_tag || tag.to_address_tag)) || '', amount: BigInt(String(t.quant || 0).split('.')[0]), decimals: Number(info.tokenDecimal === undefined ? 6 : info.tokenDecimal), symbol: clip(info.tokenAbbr || '?', 16), scam: !!t.riskTransaction, id: t.transaction_id }; }).filter((m) => m.peer && m.peer !== a);
+}
+async function tronHistoryRows(ctx, a) {
+	return tronMoves(a, await tronTransfers(ctx, a)).map((m) => { const r = row(day(m.time), (m.in ? '← ' : '→ ') + units(m.amount, m.decimals) + ' ' + m.symbol + (m.in ? ' от ' : ' на ') + (m.name || m.peer), 'https://tronscan.org/#/transaction/' + enc(m.id), m.scam ? 'warn' : undefined); r.find = m.peer; return r; });
+}
+// sums of different tokens must not be added together: the one met most often is counted
+async function tronPeerRows(ctx, a) {
+	const moves = tronMoves(a, await tronTransfers(ctx, a));
+	if (!moves.length) return [];
+	const seen = new Map(); for (const m of moves) seen.set(m.symbol, (seen.get(m.symbol) || 0) + 1);
+	const main = [...seen].sort((x, y) => y[1] - x[1])[0][0], list = moves.filter((m) => m.symbol === main);
+	return [...peerRows(list, list[0].decimals, main, tronLink), row('Как считано', 'последние переводы токенов; здесь только ' + main + ', чтобы не складывать разные монеты')];
+}
+async function solana(method, params) {
+	const r = await requestUrl({ url: 'https://api.mainnet-beta.solana.com', method: 'POST', throw: false, contentType: 'application/json', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+	if (r.status !== 200) throw badAnswer(r.status);
+	const j = JSON.parse(r.text);
+	if (j.error) throw new Error(clip(j.error.message, 120));
+	return j.result;
+}
+async function solanaRows(a) {
+	const [balance, sigs] = [await solana('getBalance', [a]), await solana('getSignaturesForAddress', [a, { limit: 25 }])];
+	return [row('Остаток', units(balance.value, 9) + ' SOL'), ...(sigs || []).map((s) => row(s.blockTime ? day(s.blockTime) : '—', s.err ? 'операция с ошибкой' : 'операция', 'https://solscan.io/tx/' + enc(s.signature)))];
+}
+
+// ---------------------------------------------------------------- one operation by its hash
+async function txRows(hash) {
+	if (/^0x/i.test(hash)) {
+		const r = await get(ETH_API + 'transactions/' + enc(hash));
+		if (r.status === 404) return [];
+		const t = expect(r), rows = [row('Сеть', 'Ethereum', 'https://eth.blockscout.com/tx/' + enc(hash)), row('Статус', t.status || '—'), row('Сумма', units(t.value || 0, 18) + ' ETH')];
+		if (t.timestamp) rows.push(row('Время', String(t.timestamp).slice(0, 19).replace('T', ' ')));
+		for (const [label, side] of [['Отправитель', t.from], ['Получатель', t.to]]) if (side && side.hash) { const x = row(label, side.hash, ethLink(side.hash)); x.find = side.hash; rows.push(x); }
+		if (t.method) rows.push(row('Метод', t.method));
+		return rows;
+	}
+	const rows = [];
+	const [btc, ton, tron] = await Promise.all([get('https://blockstream.info/api/tx/' + enc(hash)).catch(() => null), tonGet('events/' + enc(hash)).catch(() => null), get('https://apilist.tronscanapi.com/api/transaction-info?hash=' + enc(hash)).catch(() => null)]);
+	if (btc && btc.status === 200 && btc.json) {
+		rows.push(row('Сеть', 'Bitcoin', 'https://blockstream.info/tx/' + enc(hash)));
+		if (btc.json.status && btc.json.status.block_time) rows.push(row('Время', day(btc.json.status.block_time)));
+		for (const [label, list] of [['Откуда', (btc.json.vin || []).map((i) => i.prevout).filter(Boolean)], ['Куда', btc.json.vout || []]]) for (const o of list.slice(0, 30)) if (o.scriptpubkey_address) { const x = row(label, o.scriptpubkey_address + ' · ' + units(o.value, 8, 8) + ' BTC'); x.find = o.scriptpubkey_address; rows.push(x); }
+	}
+	if (ton && ton.status === 200 && ton.json) {
+		rows.push(row('Сеть', 'TON', 'https://tonviewer.com/transaction/' + enc(hash)), row('Время', day(ton.json.timestamp)));
+		for (const act of ton.json.actions || []) { const p = act.simple_preview || {}; rows.push(row(p.name || act.type, clip(p.description, 160))); const b = act[act.type] || {}; for (const [label, side] of [['Отправитель', b.sender], ['Получатель', b.recipient]]) if (side && side.address) { const f = tonFriendly(side.address), x = row(label, (side.name ? side.name + ' · ' : '') + f, tonLink(f)); x.find = f; rows.push(x); } }
+	}
+	if (tron && tron.status === 200 && tron.json && tron.json.hash) {
+		rows.push(row('Сеть', 'Tron', 'https://tronscan.org/#/transaction/' + enc(hash)));
+		if (tron.json.timestamp) rows.push(row('Время', day(tron.json.timestamp / 1000)));
+		for (const [label, a] of [['Отправитель', tron.json.ownerAddress], ['Получатель', tron.json.toAddress]]) if (a) { const x = row(label, a, tronLink(a)); x.find = a; rows.push(x); }
+	}
+	return rows;
+}
+
+// ---------------------------------------------------------------- which wallet checks apply
+function walletChecks(coin) {
+	const mk = (id, title, source, run, draw) => check(id, title, source, run, draw);
+	const first = mk('wallet', 'Адрес', 'считается на этом компьютере', async (v) => walletRows(v));
+	if (coin === 'TON') return [
+		mk('account', 'Кошелёк', 'tonapi.io', (v, ctx) => tonAccountRows(ctx, v)),
+		mk('nfts', 'Подарки Telegram и NFT', 'tonapi.io', (v, ctx) => tonNftRows(ctx, v)),
+		mk('peers', 'С кем были переводы', 'по последним 100 событиям, tonapi.io', (v, ctx) => tonPeerRows(ctx, v), 'peers'),
+		mk('history', 'Операции', 'tonapi.io', (v, ctx) => tonHistoryRows(ctx, v)),
+		mk('tokens', 'Токены', 'tonapi.io', (v, ctx) => tonTokenRows(ctx, v)),
+	];
+	if (UTXO[coin]) return [first,
+		mk('account', 'Остаток и обороты', UTXO[coin].api.split('/')[2], (v) => utxoAccountRows(coin, v)),
+		mk('peers', 'С кем были переводы', 'по последним операциям, до 100', (v, ctx) => utxoPeerRows(ctx, coin, v), 'peers'),
+		mk('history', 'Операции', UTXO[coin].api.split('/')[2], (v, ctx) => utxoHistoryRows(ctx, coin, v)),
+	];
+	if (coin === 'Ethereum и совместимые сети') return [first,
+		mk('account', 'Адрес в Ethereum', 'eth.blockscout.com', (v) => ethAccountRows(v)),
+		mk('peers', 'С кем были переводы', 'по последним 50 операциям', (v, ctx) => ethPeerRows(ctx, v), 'peers'),
+		mk('history', 'Операции', 'eth.blockscout.com', (v, ctx) => ethHistoryRows(ctx, v)),
+		mk('tokens', 'Переводы токенов', 'eth.blockscout.com', (v) => ethTokenRows(v)),
+	];
+	if (coin === 'Tron') return [first,
+		mk('account', 'Кошелёк Tron', 'api.trongrid.io', (v) => tronAccountRows(v)),
+		mk('peers', 'С кем были переводы', 'по последним 50 переводам, tronscan', (v, ctx) => tronPeerRows(ctx, v), 'peers'),
+		mk('history', 'Переводы токенов', 'tronscan', (v, ctx) => tronHistoryRows(ctx, v)),
+	];
+	if (coin === 'Solana') return [first, mk('account', 'Остаток и операции', 'api.mainnet-beta.solana.com', (v) => solanaRows(v))];
+	return [first];
+}
+const allWalletChecks = () => ['TON', 'Bitcoin', 'Ethereum и совместимые сети', 'Tron', 'Solana', 'Litecoin'].map((coin) => [coin, walletChecks(coin)]);
 
 // ---------------------------------------------------------------- what runs for what
 // groups: 'passive' runs on "Найти" and never touches the checked site; 'visit' opens the site like a browser would;
@@ -791,6 +1295,10 @@ const CHECKS = {
 		check('host', 'Серверы и порты', 'dns.google, Shodan InternetDB', (v) => hostRows(v)),
 		check('subs', 'Поддомены', 'crt.sh, CertSpotter, HackerTarget', (v) => subdomainRows(v), 'names'),
 		check('wayback', 'Веб-архив', 'archive.org', (v) => waybackRows(v)),
+		check('services', 'Подключённые сервисы', 'TXT-записи, dns.google', (v) => serviceRows(v)),
+		check('standing', 'Рейтинг и HTTPS', 'tranco-list.eu, hstspreload.org', (v) => standingRows(v)),
+		check('neighbours', 'Соседи по серверу', 'api.hackertarget.com', (v) => domainNeighbourRows(v), 'names'),
+		check('lookalike', 'Похожие домены', 'DNS-проверка похожих имён, dns.google', (v) => lookalikeRows(v), 'checks'),
 		check('urlscan', 'Снимки сайта', 'urlscan.io', (v) => urlscanRows(v)),
 		check('threat', 'Угрозы', 'URLhaus и встроенный список', async (v, ctx) => (ctx.keys.urlhaus ? await urlhausRows(v, ctx.keys.urlhaus) : [row('URLhaus', 'нужен бесплатный ключ: добавьте его в настройках расширения (кнопка с шестерёнкой)', 'https://auth.abuse.ch/')]).concat([disposableRow(v)])),
 	],
@@ -811,6 +1319,8 @@ const CHECKS = {
 		check('geo', 'Где находится', 'ipwho.is', (v) => geoRows(v)),
 		check('ptr', 'Обратная запись', 'dns.google', async (v) => (await dns(reverseName(v), 'PTR')).map((x) => row('PTR', x.replace(/\.$/, '')))),
 		check('net', 'Сеть', 'rdap.org', (v) => rdap('ip', v)),
+		check('routing', 'Маршрутизация и жалобы', 'stat.ripe.net', (v) => routingRows(v)),
+		check('neighbours', 'Сайты на этом адресе', 'api.hackertarget.com', (v) => neighbourRows(v), 'names'),
 		check('ports', 'Порты и программы', 'Shodan InternetDB', (v) => internetDbRows(v)),
 		check('epss', 'Уязвимости по EPSS', 'InternetDB и first.org', (v) => epssRows(v), 'checks'),
 		check('bl', 'Чёрные списки', 'ваш DNS-сервер', (v) => blocklistRows(v), 'checks'),
@@ -824,6 +1334,7 @@ const CHECKS = {
 	],
 	user: [
 		check('accounts', 'Учётные записи', 'открытые API и страницы сайтов', (v) => accountRows(v), 'accounts'),
+		check('byhand', 'Проверить вручную', 'открывается в браузере по нажатию', async (v) => byHandRows(v)),
 		check('ghuser', 'Профиль GitHub', 'api.github.com', (v) => githubProfileRows(v)),
 		check('keybase', 'Подтверждения Keybase', 'keybase.io', (v) => keybaseRows(v)),
 		check('sshkeys', 'SSH-ключи на GitHub', 'github.com', (v) => sshKeyRows(v)),
@@ -832,12 +1343,18 @@ const CHECKS = {
 		check('phone', 'Что говорит сам номер', 'считается на этом компьютере', async (v) => phoneRows(v)),
 		check('phonelinks', 'Проверить вручную', 'открывается в браузере по нажатию', async (v) => phoneLinkRows(v)),
 	],
-	crypto: [
-		check('wallet', 'Адрес', 'считается на этом компьютере', async (v) => walletRows(v)),
-		check('btc', 'Движение Bitcoin', 'blockstream.info', async (v) => (coinOf(v) === 'Bitcoin' ? bitcoinRows(v) : [])),
+	crypto: [],
+	tx: [
+		check('tx', 'Операция', 'blockstream.info, eth.blockscout.com, tonapi.io, tronscan', (v) => txRows(v)),
+	],
+	gift: [
+		check('gift', 'Подарок Telegram', 'открытая страница t.me', (v) => giftRows(v)),
+		check('giftlinks', 'Ещё о подарке', 'открывается в браузере по нажатию', async (v) => giftLinkRows(v)),
 	],
 	text: [],
 };
+// the checks of one search; for a wallet they depend on the network its address belongs to
+const checksFor = (type, v) => (type === 'crypto' ? walletChecks(coinOf(v)) : CHECKS[type] || []);
 
 // ---------------------------------------------------------------- saving: a note or board cards, wherever the user says
 const today = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
@@ -981,18 +1498,46 @@ class SaveModal extends Modal {
 	onClose() { this.contentEl.empty(); }
 }
 
+const KEY_FIELDS = [
+	['urlhaus', 'URLhaus', 'Проверка домена по базе вредоносных адресов. Без ключа этот раздел не работает.', 'https://auth.abuse.ch/'],
+	['tonapi', 'TonAPI', 'Кошельки TON и подарки. Необязателен: без него запросы идут по одному в секунду.', 'https://tonconsole.com/'],
+	['urlscan', 'urlscan.io', 'Снимки сайта. Необязателен: без него сервис чаще отвечает «слишком много запросов».', 'https://urlscan.io/user/signup'],
+	['github', 'GitHub', 'Профили и поиск. Необязателен: поднимает лимит запросов. Хватает токена без каких-либо прав.', 'https://github.com/settings/tokens'],
+];
+
+function keyFields(plugin, parent, saved) {
+	const values = Object.assign({}, plugin.data.keys);
+	for (const [id, title, what, where] of KEY_FIELDS) {
+		const f = parent.createDiv({ cls: 'bos-field bos-key' });
+		const head = f.createDiv({ cls: 'bos-key-head' });
+		head.createSpan({ text: title, cls: 'bos-key-name' });
+		head.createSpan({ text: plugin.data.keys[id] ? 'ключ сохранён' : 'не задан', cls: 'bos-key-state' + (plugin.data.keys[id] ? ' is-set' : '') });
+		link(head, 'где получить', where);
+		f.createDiv({ text: what, cls: 'bos-muted' });
+		const line = f.createDiv({ cls: 'bos-key-line' });
+		const input = line.createEl('input', { type: 'password', value: values[id] || '', attr: { spellcheck: 'false', autocomplete: 'off', placeholder: 'вставьте ключ', 'aria-label': 'Ключ ' + title } });
+		input.addEventListener('input', () => { values[id] = input.value.trim(); });
+		tool(line, 'lucide-eye', 'Показать или скрыть', () => { input.type = input.type === 'password' ? 'text' : 'password'; });
+	}
+	parent.createDiv({ text: 'Ключи лежат без шифрования в data.json расширения внутри хранилища: если оно синхронизируется или раздаётся, они уедут вместе с ним. Каждый ключ отправляется только своему сервису.', cls: 'bos-muted bos-foot' });
+	const foot = parent.createDiv({ cls: 'bos-foot-buttons' });
+	button(foot, 'lucide-check', 'Сохранить ключи', 'mod-cta').addEventListener('click', async () => {
+		const bad = Object.values(values).some((v) => v && !/^[\x21-\x7e]{8,4096}$/.test(v));
+		if (bad) { new Notice('В одном из ключей есть пробелы или посторонние знаки'); return; }
+		await plugin.saveKeys(values);
+		new Notice('Ключи сохранены', 2500);
+		if (saved) saved();
+	});
+}
+
 class KeysModal extends Modal {
 	constructor(plugin) { super(plugin.app); this.plugin = plugin; }
 	onOpen() {
 		this.modalEl.addClass('bos-save');
 		this.titleEl.setText('Настройки OSINT');
-		const f = this.contentEl.createDiv({ cls: 'bos-field' });
-		f.createDiv({ text: 'Ключ URLhaus (бесплатный, auth.abuse.ch)', cls: 'bos-label' });
-		const input = f.createEl('input', { type: 'password', value: this.plugin.data.keys.urlhaus || '', attr: { spellcheck: 'false', autocomplete: 'off' } });
-		f.createDiv({ text: 'Хранится без шифрования в data.json расширения внутри хранилища. Если хранилище синхронизируется или раздаётся, ключ уедет вместе с ним.', cls: 'bos-muted' });
-		const foot = this.contentEl.createDiv({ cls: 'bos-foot-buttons' });
-		button(foot, 'lucide-check', 'Сохранить', 'mod-cta').addEventListener('click', async () => { this.plugin.data.keys.urlhaus = input.value.trim(); await this.plugin.saveData(this.plugin.data); this.close(); });
+		keyFields(this.plugin, this.contentEl, () => this.close());
 	}
+	onClose() { this.contentEl.empty(); }
 }
 
 // ---------------------------------------------------------------- the tab
@@ -1002,7 +1547,9 @@ const KINDS = {
 	email: { label: 'Email', icon: 'lucide-mail', example: 'name@example.com', what: 'Почтовый домен, утечки, Gravatar, GitHub' },
 	user: { label: 'Ник', icon: 'lucide-at-sign', example: '@octocat', what: 'Учётные записи, профиль GitHub, ключи' },
 	phone: { label: 'Телефон', icon: 'lucide-phone', example: '+7 900 000-00-00', what: 'Страна, тип номера, ссылки для проверки' },
-	crypto: { label: 'Кошелёк', icon: 'lucide-wallet', example: '1A1zP1eP5QG…', what: 'Сеть по адресу, обозреватель, Bitcoin' },
+	crypto: { label: 'Кошелёк', icon: 'lucide-wallet', example: 'UQ…, 0x…, bc1…, имя.ton', what: 'TON, Bitcoin, Ethereum, Tron: остаток, связи, операции, подарки' },
+	tx: { label: 'Операция', icon: 'lucide-arrow-left-right', example: 'хэш из 64 знаков', what: 'Кто, кому, сколько и когда' },
+	gift: { label: 'Подарок Telegram', icon: 'lucide-gift', example: 't.me/nft/PlushPepe-1', what: 'Владелец, модель, фон, символ' },
 	text: { label: 'Текст', icon: 'lucide-text-search', example: 'любые слова', what: 'Запросы для поисковиков' },
 	photo: { label: 'Фото', icon: 'lucide-image', example: 'JPEG-файл', what: 'Камера, дата, координаты. Без отправки' },
 };
@@ -1037,7 +1584,8 @@ function link(parent, text, url, cls) {
 // a found value that can itself be looked up
 function pivotOf(text, subject) {
 	const s = String(text).trim().replace(/\.$/, ''), f = detect(s);
-	return (f.type === 'domain' || f.type === 'ip' || f.type === 'email') && f.value !== subject && !(f.type === 'ip' && isLocalIp(f.value)) ? f.value : '';
+	if (f.type === 'gift') return f.value !== subject ? 't.me/nft/' + f.value : '';
+	return ['domain', 'ip', 'email', 'crypto', 'tx'].includes(f.type) && f.value !== subject && !(f.type === 'ip' && isLocalIp(f.value)) ? f.value : '';
 }
 const rowsText = (rows) => rows.map((r) => r[0] + ': ' + r[1] + (r[2] && r[1] !== STATE.no ? ' ' + r[2] : '')).join('\n');
 
@@ -1045,7 +1593,8 @@ const rowsText = (rows) => rows.map((r) => r[0] + ': ' + r[1] + (r[2] && r[1] !=
 function drawRows(body, rows, view) {
 	const table = body.createDiv({ cls: 'bos-table' });
 	let last = null;
-	for (const [name, text, url, level] of rows) {
+	for (const r of rows) {
+		const [name, text, url, level] = r;
 		const line = table.createDiv({ cls: 'bos-row' + (name === last ? ' is-more' : '') + (level ? ' is-' + level : '') });
 		line.createDiv({ text: name === last ? '' : name, cls: 'bos-k' });
 		const cell = line.createDiv({ cls: 'bos-cell' });
@@ -1053,7 +1602,8 @@ function drawRows(body, rows, view) {
 		if (level) left.createSpan({ cls: 'bos-dot', attr: { 'aria-label': LEVEL_WORD[level] } });
 		value(left, text);
 		const side = cell.createDiv({ cls: 'bos-cell-side' });
-		const next = pivotOf(text, view.subject);
+		// what the row is about may be a part of its text: a counterparty, an operation
+		const next = pivotOf((r.peer && r.peer.address) || r.find || (url && /^https:\/\/t\.me\/nft\//.test(url) ? url : text), view.subject) || pivotOf(name, view.subject);
 		if (next) tool(side, 'lucide-scan-search', 'Проверить ' + next, () => view.lookup(next));
 		if (url) link(side, 'открыть', url);
 		last = name;
@@ -1095,7 +1645,15 @@ function drawNames(body, rows, view) {
 	for (const n of notes) body.createDiv({ text: n[0] + ': ' + n[1], cls: 'bos-muted bos-foot' });
 	if (filter) filter.addEventListener('input', () => { const q = filter.value.trim().toLowerCase(); cells.forEach((c, i) => { c.style.display = !q || names[i][1].includes(q) ? '' : 'none'; }); });
 }
-const DRAW = { checks: drawChecks, accounts: drawAccounts, names: drawNames };
+function drawPeers(body, rows, view) {
+	body.addClass('bos-peers');
+	drawRows(body, rows, view);
+	if (!rows.some((r) => r.peer)) return;
+	const graph = button(body.createDiv({ cls: 'bos-peer-actions' }), 'lucide-workflow', 'Граф связей на новую доску');
+	if (!boardsReady()) graph.disabled = true;
+	graph.addEventListener('click', async () => { graph.disabled = true; try { await view.graph(rows); } catch (e) { new Notice('Граф не создан: ' + e.message, 6000); } graph.disabled = false; });
+}
+const DRAW = { checks: drawChecks, accounts: drawAccounts, names: drawNames, peers: drawPeers };
 
 class OsintView extends ItemView {
 	constructor(leaf, plugin) { super(leaf); this.plugin = plugin; }
@@ -1117,7 +1675,7 @@ class OsintView extends ItemView {
 		this.picker = top.createEl('input', { type: 'file', attr: { accept: 'image/jpeg' } });
 		this.picker.hide();
 		tool(top, 'lucide-image', 'Метаданные фото', () => this.picker.click());
-		tool(top, 'lucide-settings', 'Настройки OSINT', () => new KeysModal(this.plugin).open());
+		tool(top, 'lucide-settings', 'Настройки и ключи', () => this.plugin.openSettings());
 		this.out = page.createDiv({ cls: 'bos-out' });
 		this.input.addEventListener('input', () => this.showKind());
 		this.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.search(); });
@@ -1196,6 +1754,14 @@ class OsintView extends ItemView {
 		const last = this.plugin.data.last;
 		const ok = !!(last && last.target && this.app.vault.getAbstractFileByPath(last.target));
 		if (ok) { this.quick.show(); this.quick.setAttribute('aria-label', 'Сразу сохранить всё: ' + destLabel(last)); this.quick.setAttribute('title', destLabel(last)); } else this.quick.hide();
+	}
+
+	async graph(rows) {
+		const when = new Date().toLocaleString('ru-RU');
+		await ensureFolder(this.app, 'OSINT');
+		const path = await freePath(this.app, 'OSINT', fileName('Связи ' + this.subject.slice(0, 20)), 'board');
+		await this.app.vault.create(path, '{}');
+		await window.__bsBoard.append(path, graphCards(this.subject, rows, when), {});
 	}
 
 	data(sections) { return { subject: this.subject, kind: KINDS[this.type].label, sections: sections || [...this.sections.values()].filter((s) => s.ready) }; }
@@ -1324,9 +1890,9 @@ class OsintView extends ItemView {
 		this.showKind();
 		const run = this.start(v, type);
 		if (type === 'ip' && isLocalIp(v)) { this.cards.createDiv({ text: 'Это адрес локальной сети: в открытых реестрах о нём ничего нет, никуда он не отправлен.', cls: 'bos-card bos-note' }); return; }
-		for (const c of CHECKS[type]) this.runCheck(run, c, v);
+		for (const c of checksFor(type, v)) this.runCheck(run, c, v);
 		if (type === 'domain') this.gate(run, v);
-		if (type !== 'crypto') this.queryCard(v, type);
+		if (type !== 'tx' && type !== 'gift') this.queryCard(v, type);
 	}
 
 	async photo(file) {
@@ -1339,13 +1905,16 @@ class OsintView extends ItemView {
 // ---------------------------------------------------------------- for scripts: routes of Basalt's local API
 const apiFail = (status, message) => Object.assign(new Error(message), { status });
 const plainSections = (list) => list.map((s) => ({ title: s.title, source: s.source, error: s.error || undefined, rows: s.rows.map(([name, value, link, level]) => ({ name, value, link, level })) }));
-const checkList = () => Object.keys(CHECKS).flatMap((k) => CHECKS[k].map((c) => ({ kind: k === 'visit' || k === 'audit' ? 'domain' : k, group: k === 'visit' || k === 'audit' ? k : 'default', id: c.id, title: c.title, source: c.source })));
+const checkList = () => [
+	...Object.keys(CHECKS).flatMap((k) => CHECKS[k].map((c) => ({ kind: k === 'visit' || k === 'audit' ? 'domain' : k, group: k === 'visit' || k === 'audit' ? k : 'default', id: c.id, title: c.title, source: c.source }))),
+	...allWalletChecks().flatMap(([coin, list]) => list.map((c) => ({ kind: 'crypto', group: coin, id: c.id, title: c.title, source: c.source }))),
+];
 
 // the same rules as in the tab: the site is visited only when asked, and the audit needs the permission named for this very domain
 function chosenChecks(kind, v, ask) {
 	if (ask.audit && kind !== 'domain') throw apiFail(400, 'аудит бывает только у сайта');
 	if (ask.audit && String(ask.permission || '').toLowerCase() !== v) throw apiFail(403, 'аудит только своего сайта или с разрешения владельца: передайте permission: "' + v + '"');
-	let list = [...(CHECKS[kind] || [])];
+	let list = [...checksFor(kind, v)];
 	if (kind === 'domain' && ask.visit) list = list.concat(CHECKS.visit);
 	if (ask.audit) list = list.concat(CHECKS.audit);
 	if (ask.only) {
@@ -1387,6 +1956,7 @@ class OsintPlugin extends Plugin {
 	async onload() {
 		const saved = (await this.loadData()) || {};
 		this.data = { keys: Object.assign({}, saved.keys), last: saved.last || null };
+		Object.assign(KEYS, this.data.keys);
 		this.registerView(VIEW, (leaf) => new OsintView(leaf, this));
 		registerApi(this);
 		this.addRibbonIcon('lucide-radar', 'OSINT', () => this.open());
@@ -1398,6 +1968,16 @@ class OsintPlugin extends Plugin {
 			if (!text || text.length > 200 || /\n/.test(text)) return;
 			menu.addItem((i) => i.setTitle('Проверить в OSINT').setIcon('lucide-radar').onClick(() => this.check(text)));
 		}));
+	}
+
+	// the button "Настройки" next to the extension opens this
+	openSettings() { new KeysModal(this).open(); }
+
+	async saveKeys(values) {
+		this.data.keys = {};
+		for (const [id] of KEY_FIELDS) { delete KEYS[id]; if (values[id]) this.data.keys[id] = values[id]; }
+		Object.assign(KEYS, this.data.keys);
+		await this.saveData(this.data);
 	}
 
 	// only where and how the last result was saved: never what was searched for
@@ -1423,4 +2003,4 @@ class OsintPlugin extends Plugin {
 }
 
 module.exports = OsintPlugin;
-module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, chosenChecks, checkList };
+module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };
