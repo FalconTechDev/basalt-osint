@@ -1,0 +1,59 @@
+// node --test : the parts that need no network and no app
+import test from 'node:test'; import assert from 'node:assert/strict'; import Module from 'module';
+const load = Module._load;
+Module._load = function (id, ...rest) { return id === 'obsidian' ? { Plugin: class {}, ItemView: class {}, Notice: class {}, requestUrl: async () => ({ status: 500, text: '' }) } : load.call(this, id, ...rest); };
+const { core } = Module.createRequire(import.meta.url)('../main.js');
+
+test('what was typed', () => {
+  const t = (s) => { const r = core.detect(s); return r.type + ' ' + r.value; };
+  assert.equal(t('https://Example.com/a?b'), 'domain example.com');
+  assert.equal(t('8.8.8.8'), 'ip 8.8.8.8');
+  assert.equal(t('999.1.1.1'), 'text 999.1.1.1');
+  assert.equal(t('2001:4860:4860::8888'), 'ip 2001:4860:4860::8888');
+  assert.equal(t('@octocat'), 'user octocat');
+  assert.equal(t('octocat'), 'user octocat');
+  assert.equal(t('два слова'), 'text два слова');
+  assert.equal(core.detect('пример.рф').type, 'domain');
+});
+
+test('local addresses stay at home', () => {
+  for (const ip of ['10.1.2.3', '192.168.0.1', '172.20.0.1', '127.0.0.1', '100.64.0.1', '::1', 'fe80::1', 'fd00::1']) assert.ok(core.isLocalIp(ip), ip);
+  for (const ip of ['8.8.8.8', '172.32.0.1', '2001:4860::1']) assert.ok(!core.isLocalIp(ip), ip);
+});
+
+test('reverse names', () => {
+  assert.equal(core.reverseName('1.2.3.4'), '4.3.2.1.in-addr.arpa');
+  assert.equal(core.reverseName('2001:db8::1'), '1.' + '0.'.repeat(23) + '8.b.d.0.1.0.0.2.ip6.arpa');
+});
+
+test('subdomains: only names under the domain, once each', () => {
+  assert.deepEqual(core.subdomains([{ name_value: '*.a.example.com\nexample.com\nevil-example.com' }, { name_value: 'a.example.com\nB.example.com\nx y.example.com' }], 'example.com'), ['a.example.com', 'b.example.com']);
+});
+
+test('text from outside cannot become markup in the note', () => {
+  const md = core.report('x', [{ title: 'DNS', source: 's', rows: [['TXT', 'a`\n![img](https://t.example/p.png)']], error: '' }], 'now');
+  const line = md.split('\n').find((l) => l.startsWith('- TXT'));
+  assert.equal(line, '- TXT: `a ![img](https://t.example/p.png)`');
+});
+
+test('a site that does not answer is "unknown", never "no"', async () => {
+  for (const s of core.SITES) assert.equal((await core.checkSite(s, 'someone')).state, 'unknown', s.n);
+});
+
+test('photo metadata', () => {
+  assert.throws(() => core.exif(new Uint8Array(20).buffer), /JPEG/);
+  // a small JPEG: one APP1 block, camera name and coordinates
+  const t = new DataView(new ArrayBuffer(200)); const le = true;
+  t.setUint16(0, 0x4949); t.setUint16(2, 42, le); t.setUint32(4, 8, le);
+  const entry = (at, tag, type, count, value) => { t.setUint16(at, tag, le); t.setUint16(at + 2, type, le); t.setUint32(at + 4, count, le); t.setUint32(at + 8, value, le); };
+  t.setUint16(8, 2, le); entry(10, 0x010f, 2, 6, 40); entry(22, 0x8825, 4, 1, 50);
+  [...'Canon\0'].forEach((c, i) => t.setUint8(40 + i, c.charCodeAt(0)));
+  t.setUint16(50, 4, le);
+  entry(52, 1, 2, 2, 0x4e); entry(64, 2, 5, 3, 110); entry(76, 3, 2, 2, 0x45); entry(88, 4, 5, 3, 140);
+  [55, 30, 0].forEach((v, i) => { t.setUint32(110 + i * 8, v, le); t.setUint32(114 + i * 8, 1, le); });
+  [37, 15, 0].forEach((v, i) => { t.setUint32(140 + i * 8, v, le); t.setUint32(144 + i * 8, 1, le); });
+  const jpg = new Uint8Array(12 + 200); jpg.set([0xff, 0xd8, 0xff, 0xe1, 0, 208, 0x45, 0x78, 0x69, 0x66, 0, 0]); jpg.set(new Uint8Array(t.buffer), 12);
+  assert.deepEqual(core.exif(jpg.buffer), [['Камера', 'Canon'], ['Координаты', '55.500000, 37.250000']]);
+  // cut off anywhere, it must not throw anything but its own message
+  for (let n = 12; n < jpg.length; n += 7) core.exif(jpg.slice(0, n).buffer);
+});
