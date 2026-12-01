@@ -1929,7 +1929,6 @@ const CHECKS = {
 	],
 	phone: [
 		check('phone', 'Что говорит сам номер', 'считается на этом компьютере', async (v) => phoneRows(v)),
-		check('sherlock', 'Sherlock (локальный бот)', 'localhost:7823 → @Nebosklon_bot', async (v) => sherlockRows(v)),
 		check('phonelinks', 'Проверить вручную', 'открывается в браузере по нажатию', async (v) => phoneLinkRows(v)),
 	],
 	crypto: [],
@@ -2266,27 +2265,66 @@ function sherlockToData(text) {
 	return result.sections.length ? result : null;
 }
 
-// ---------------------------------------------------------------- OSINT check: Sherlock via local bridge
-async function sherlockRows(phone) {
+// ---------------------------------------------------------------- Sherlock bot modal
+const SHERLOCK_URL = 'http://127.0.0.1:7823';
+
+async function sherlockQuery(q) {
 	let resp;
 	try {
-		resp = await requestUrl({ url: 'http://127.0.0.1:7823/search?q=' + encodeURIComponent(phone), method: 'GET', throw: false });
+		resp = await requestUrl({ url: SHERLOCK_URL + '/search?q=' + encodeURIComponent(q), method: 'GET' });
 	} catch (e) {
-		return [row('Sherlock', 'сервер не запущен — запусти F:\\GithubRepos\\sherlock-bridge\\server.py', '', 'warn')];
+		throw new Error('сервер не запущен — запусти F:\\GithubRepos\\sherlock-bridge\\server.py');
 	}
-	const json = typeof resp.json === 'function' ? await resp.json() : resp.json;
-	if (!json || !json.ok) return [row('Ошибка', json && json.error || 'нет ответа', '', 'bad')];
-	const data = sherlockToData(json.text);
-	if (!data) return [row('Sherlock', 'не удалось разобрать ответ бота', '', 'warn')];
-	// flatten all section rows into one list with section prefix
-	const out = [];
-	for (const sec of data.sections) {
-		if (sec.rows.length) {
-			out.push(row('── ' + sec.title + ' ──', '', '', 'ok'));
-			for (const r of sec.rows) out.push(r);
-		}
+	const json = resp.json;
+	if (!json || !json.ok) throw new Error(json && json.error || 'нет ответа от бота');
+	return json.text;
+}
+
+class SherlockModal extends Modal {
+	constructor(plugin) { super(plugin.app); this.plugin = plugin; }
+
+	onOpen() {
+		this.modalEl.addClass('bos-save');
+		this.titleEl.setText('Sherlock · @Nebosklon_bot');
+		const c = this.contentEl;
+
+		c.createDiv({ text: 'Телефон, email или имя — запрос уйдёт боту @Nebosklon_bot через локальный мост. Запросы платные.', cls: 'bos-muted' });
+
+		const f = c.createDiv({ cls: 'bos-field' });
+		f.createDiv({ text: 'Запрос', cls: 'bos-label' });
+		const inp = f.createEl('input', { type: 'text', attr: { placeholder: '+79001234567 / email / имя', spellcheck: 'false' } });
+		inp.focus();
+
+		const status = c.createDiv({ cls: 'bos-muted', text: '' });
+
+		const foot = c.createDiv({ cls: 'bos-foot-buttons' });
+		button(foot, '', 'Отмена').addEventListener('click', () => this.close());
+		const ok = button(foot, 'lucide-send', 'Отправить', 'mod-cta');
+
+		const run = async () => {
+			const q = inp.value.trim();
+			if (!q) { new Notice('Введите запрос'); return; }
+			ok.disabled = true;
+			status.setText('Отправляю боту… ожидаю ответ (до 60 с)');
+			try {
+				const text = await sherlockQuery(q);
+				const data = sherlockToData(text);
+				if (!data) throw new Error('не удалось разобрать ответ бота');
+				status.setText('');
+				this.close();
+				new SaveModal(this.plugin, data, null).open();
+			} catch (e) {
+				status.setText('');
+				ok.disabled = false;
+				new Notice('Sherlock: ' + e.message, 7000);
+			}
+		};
+
+		ok.addEventListener('click', run);
+		inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
 	}
-	return out;
+
+	onClose() { this.contentEl.empty(); }
 }
 
 class ImportModal extends Modal {
@@ -3101,7 +3139,8 @@ class OsintView extends ItemView {
 		const right = top.createDiv({ cls: 'bx-glass bx-round' });
 		this.searchButton = tool(right, 'lucide-search', 'Искать другое', () => this.openSearch());
 		tool(right, 'lucide-image', 'Метаданные фото', () => this.picker.click());
-		tool(right, 'lucide-file-up', 'Импорт отчёта OSINT', () => new ImportModal(this.plugin).open());
+		tool(right, 'lucide-file-up', 'Импорт отчёта OSINT (.txt)', () => new ImportModal(this.plugin).open());
+		tool(right, 'lucide-bot', 'Sherlock · @Nebosklon_bot', () => new SherlockModal(this.plugin).open());
 		tool(right, 'lucide-settings', 'Настройки и ключи', () => this.plugin.openSettings());
 		this.clearButton = tool(right, 'lucide-eraser', 'Забыть всё проверенное', () => this.clearCase());
 

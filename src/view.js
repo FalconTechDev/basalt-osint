@@ -43,7 +43,8 @@ class OsintView extends ItemView {
 		const right = top.createDiv({ cls: 'bx-glass bx-round' });
 		this.searchButton = tool(right, 'lucide-search', 'Искать другое', () => this.openSearch());
 		tool(right, 'lucide-image', 'Метаданные фото', () => this.picker.click());
-		tool(right, 'lucide-file-up', 'Импорт отчёта OSINT', () => new ImportModal(this.plugin).open());
+		tool(right, 'lucide-file-up', 'Импорт отчёта OSINT (.txt)', () => new ImportModal(this.plugin).open());
+		tool(right, 'lucide-bot', 'Sherlock · @Nebosklon_bot', () => new SherlockModal(this.plugin).open());
 		tool(right, 'lucide-settings', 'Настройки и ключи', () => this.plugin.openSettings());
 		this.clearButton = tool(right, 'lucide-eraser', 'Забыть всё проверенное', () => this.clearCase());
 
