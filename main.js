@@ -3131,7 +3131,7 @@ class OsintView extends ItemView {
 		this.shade.addEventListener('click', () => this.closeSearch());
 		this.picker.addEventListener('change', () => { const f = this.picker.files[0]; this.picker.value = ''; if (f) this.photo(f); });
 		el.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
-		el.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) this.photo(f); });
+		el.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const f = e.dataTransfer && e.dataTransfer.files[0]; if (!f) return; if (f.type === 'text/plain' || f.name.endsWith('.txt')) this.importTxt(f); else this.photo(f); });
 		// Ctrl+V with a picture or a copied picture file, wherever the focus is while this tab is the open one
 		const onPaste = (e) => {
 			if (!el.isConnected || !this.app.workspace.activeLeaf || this.app.workspace.activeLeaf.view !== this) return;
@@ -3621,6 +3621,13 @@ class OsintView extends ItemView {
 			back.disabled = false;
 		});
 		tool(line, 'lucide-x', 'Забыть эту карточку', () => { entity.origin = null; entity.originBar.empty(); entity.back2board = null; });
+	}
+
+	async importTxt(file) {
+		const text = await file.text();
+		const data = sherlockToData(text);
+		if (!data || !data.sections.length) { new Notice('Не удалось разобрать файл — проверьте формат', 5000); return; }
+		new SaveModal(this.plugin, data, null).open();
 	}
 
 	async photo(file) {
