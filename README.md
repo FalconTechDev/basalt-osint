@@ -58,6 +58,10 @@ fragment.com, tonapi.io, Telegram, GitHub и Gravatar; эти серверы в�
 
 Basalt → «Расширения» на левой панели → «Из ZIP-файла…». Для сохранения на доску нужен Basalt с поддержкой карточек от расширений.
 
+## Благодарности
+
+Часть OSINT-методов и подходов к проверке инфраструктуры вдохновлена материалами [The Meridian Platform](https://github.com/The-Meridian-Platform).
+
 ## Сборка и проверки
 
 Код лежит в `src/`; `main.js` собирается из него.
