@@ -254,3 +254,73 @@ test('what in a board card can be looked up', () => {
   assert.deepEqual(core.targetsIn(text).map((t) => t.value).sort(), ['+79000000000', '8.8.8.8', '@octocat', 'github.com', 'name@example.com', 't.me/nft/PlushPepe-1'].sort());
   assert.deepEqual(core.targetsIn('обычный текст без адресов, напр. вот'), []);
 });
+
+// a made-up ledger: root sends to alice and to an exchange; alice sends on - one transfer before the money arrived
+const A = { id: 'COIN', symbol: 'COIN', decimals: 0 };
+const mv = (peer, amount, time, inn = false, name = '', asset = A) => ({ peer, amount: amount === null ? null : BigInt(amount), time, in: inn, name, scam: false, asset, url: 'https://x.test/' + time });
+const books = {
+  root: [mv('alice', 900, 100), mv('hot', 500, 110, false, 'Bybit'), mv('dust', 1, 120), mv('other', 700, 90, false, '', { id: 'FAKE', symbol: 'COIN', decimals: 0 }), mv('alice', 50, 130)],
+  alice: [mv('bob', 400, 50), mv('carol', 800, 200), mv('root', 100, 210)],
+  carol: [mv('dan', 10, 150), mv('erin', 790, 300)],
+  erin: [],
+  hot: [mv('zed', 1, 999)],
+};
+const loadBook = async (a) => ({ address: a, label: '', scam: false, cut: false, list: books[a] || [] });
+
+test('the chain follows the money only after it arrived, in one coin', async () => {
+  const trail = new core.MoneyTrail('TON', 'root', { direction: 'out', asset: 'COIN', depth: 4, branches: 4, share: 0.02 }, loadBook);
+  await trail.run();
+  const names = [...trail.nodes.keys()];
+  assert.ok(!names.includes('bob'), 'sent before the money came');
+  assert.ok(!names.includes('dan'), 'sent before the money came');
+  assert.ok(!names.includes('other'), 'another coin with the same name');
+  assert.ok(!names.includes('dust'), 'small change');
+  assert.ok(!names.includes('zed'), 'nothing is followed inside an exchange');
+  assert.equal(trail.nodes.get('hot').stop, 'service');
+  assert.deepEqual(trail.chain('erin').map((s) => s.node.id), ['root', 'alice', 'carol', 'erin']);
+  assert.equal(String(trail.edges.find((e) => e.a === 'root' && e.b === 'alice').sum), '950');
+  assert.ok(trail.edges.some((e) => e.a === 'alice' && e.b === 'root' && e.back), 'money that came back is shown as a loop');
+});
+
+test('depth limits the chain, and a wallet with a crowd of counterparties ends it', async () => {
+  const one = new core.MoneyTrail('TON', 'root', { asset: 'COIN', depth: 1 }, loadBook);
+  await one.run();
+  assert.ok(!one.nodes.has('carol'));
+  const crowd = Array.from({ length: 60 }, (_, i) => mv('p' + i, 10, 500));
+  const busy = new core.MoneyTrail('TON', 'r', { asset: 'COIN', depth: 3 }, async (a) => ({ address: a, label: '', scam: false, cut: false, list: a === 'r' ? [mv('shop', 100, 1)] : a === 'shop' ? crowd : [] }));
+  await busy.run();
+  assert.equal(busy.nodes.get('shop').stop, 'busy'); assert.equal(busy.nodes.size, 2);
+  await busy.expand(busy.nodes.get('shop'), true);
+  assert.ok(busy.nodes.size > 2, 'the user may still open it by hand');
+});
+
+test('backwards: only what came in before it left', async () => {
+  const led = { me: [mv('src', 100, 50, true)], src: [mv('older', 70, 10, true), mv('later', 90, 80, true)] };
+  const trail = new core.MoneyTrail('TON', 'me', { direction: 'in', asset: 'COIN', depth: 3 }, async (a) => ({ address: a, label: '', scam: false, cut: false, list: led[a] || [] }));
+  await trail.run();
+  assert.ok(trail.nodes.has('older') && !trail.nodes.has('later'));
+});
+
+test('the chain as rows, as a drawing and as board cards', async () => {
+  const trail = new core.MoneyTrail('TON', 'root', { asset: 'COIN', depth: 4 }, loadBook);
+  await trail.run();
+  const rows = core.chainRows(trail, 'erin');
+  assert.deepEqual(rows.filter((r) => /^Шаг/.test(r[0])).map((r) => r[1]), ['alice', 'carol', 'erin']);
+  const { at } = core.trailLayout(trail, 100, 50, 20, 10), spots = [...at.values()];
+  for (let i = 0; i < spots.length; i++) for (let j = i + 1; j < spots.length; j++) assert.ok(spots[i].x !== spots[j].x || Math.abs(spots[i].y - spots[j].y) >= 50, 'no two wallets on one spot');
+  const cards = core.trailCards(trail, 'now');
+  assert.equal(cards.length, trail.nodes.size);
+  assert.equal(cards.reduce((n, c) => n + c.links.length, 0), trail.edges.length);
+});
+
+test('in a shared ledger the sum of an unknown sender is not invented', () => {
+  const out = (a, v) => ({ scriptpubkey_address: a, value: v });
+  const list = core.utxoLedger('Bitcoin', 'me', [{ txid: '1', status: { block_time: 5 }, vin: [{ prevout: out('x', 50) }, { prevout: out('y', 60) }], vout: [out('me', 100)] }]);
+  assert.deepEqual(list.map((m) => [m.peer, m.in, m.amount]).sort(), [['x', true, null], ['y', true, null]]);
+});
+
+test('the network coin is offered before any token', () => {
+  const spam = { id: '0xspam', symbol: 'SPAM', decimals: 0 };
+  const list = [mv('a', 1, 1, false, '', spam), mv('b', 1, 2, false, '', spam), mv('c', 1, 3)];
+  assert.deepEqual(core.assetsOf(list, 'out').map((a) => a.symbol), ['COIN', 'SPAM']);
+});

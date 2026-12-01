@@ -161,7 +161,7 @@ function tonMoves(me, events) {
 		if (!from || !to || act.status === 'failed') continue;
 		const incoming = to.address === me, other = incoming ? from : to;
 		if (other.address === me) continue;
-		moves.push({ time: e.timestamp, type: act.type, in: incoming, peer: tonFriendly(other.address), name: other.name || '', icon: other.icon || '', scam: !!(other.is_scam || e.is_scam), amount: act.type === 'TonTransfer' ? BigInt(body.amount || 0) : 0n, jetton: act.type === 'JettonTransfer' && body.jetton ? units(body.amount || 0, body.jetton.decimals === undefined ? 9 : body.jetton.decimals) + ' ' + clip(body.jetton.symbol, 16) : '', item: act.type === 'NftItemTransfer' ? tonFriendly(body.nft) : '', comment: body.comment || '' });
+		moves.push({ time: e.timestamp, type: act.type, in: incoming, peer: tonFriendly(other.address), name: other.name || '', icon: other.icon || '', scam: !!(other.is_scam || e.is_scam), amount: act.type === 'TonTransfer' ? BigInt(body.amount || 0) : 0n, jetton: act.type === 'JettonTransfer' && body.jetton ? units(body.amount || 0, body.jetton.decimals === undefined ? 9 : body.jetton.decimals) + ' ' + clip(body.jetton.symbol, 16) : '', item: act.type === 'NftItemTransfer' ? tonFriendly(body.nft) : '', event: e.event_id || '', coin: act.type === 'JettonTransfer' && body.jetton ? { amount: BigInt(body.amount || 0), asset: { id: body.jetton.address || body.jetton.symbol, symbol: clip(body.jetton.symbol, 16), decimals: body.jetton.decimals === undefined ? 9 : body.jetton.decimals } } : null, comment: body.comment || '' });
 	}
 	return moves;
 }
@@ -389,7 +389,7 @@ async function tronTransfers(ctx, a) {
 	return ctx.txs;
 }
 function tronMoves(a, list) {
-	return list.map((t) => { const incoming = t.to_address === a, info = t.tokenInfo || {}, tag = incoming ? t.from_address_tag : t.to_address_tag; return { time: Math.floor((t.block_ts || 0) / 1000), in: incoming, peer: incoming ? t.from_address : t.to_address, name: (tag && (tag.from_address_tag || tag.to_address_tag)) || '', amount: BigInt(String(t.quant || 0).split('.')[0]), decimals: Number(info.tokenDecimal === undefined ? 6 : info.tokenDecimal), symbol: clip(info.tokenAbbr || '?', 16), scam: !!t.riskTransaction, id: t.transaction_id }; }).filter((m) => m.peer && m.peer !== a);
+	return list.map((t) => { const incoming = t.to_address === a, info = t.tokenInfo || {}, tag = incoming ? t.from_address_tag : t.to_address_tag; return { time: Math.floor((t.block_ts || 0) / 1000), in: incoming, peer: incoming ? t.from_address : t.to_address, name: (tag && (tag.from_address_tag || tag.to_address_tag)) || '', amount: BigInt(String(t.quant || 0).split('.')[0]), decimals: Number(info.tokenDecimal === undefined ? 6 : info.tokenDecimal), symbol: clip(info.tokenAbbr || '?', 16), scam: !!t.riskTransaction, id: t.transaction_id, contract: t.contract_address || info.tokenId || '' }; }).filter((m) => m.peer && m.peer !== a);
 }
 async function tronHistoryRows(ctx, a) {
 	return tronMoves(a, await tronTransfers(ctx, a)).map((m) => { const r = row(day(m.time), (m.in ? '← ' : '→ ') + units(m.amount, m.decimals) + ' ' + m.symbol + (m.in ? ' от ' : ' на ') + (m.name || m.peer), 'https://tronscan.org/#/transaction/' + enc(m.id), m.scam ? 'warn' : undefined); r.seek = m.peer; return dress(r, { in: m.in, amount: units(m.amount, m.decimals) + ' ' + m.symbol, who: m.name || m.peer }); });
