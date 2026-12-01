@@ -19,6 +19,8 @@ function parseSherlockTxt(text) {
 	return sections;
 }
 
+const SKIP_KEYS = new Set(['источник записи', 'вид', 'выгрузка сформирована', 'исходный отчёт создан', 'сборка сохранена', 'ссылка на отчёт', 'записей', 'источников в найденных записях']);
+
 function sectionRows(lines) {
 	const rows = [];
 	for (const line of lines) {
@@ -27,7 +29,7 @@ function sectionRows(lines) {
 		if (ci < 1) continue;
 		const key = line.slice(0, ci).trim();
 		const val = line.slice(ci + 2).trim();
-		if (!val) continue;
+		if (!val || SKIP_KEYS.has(key.toLowerCase())) continue;
 		const isLink = /^https?:\/\//i.test(val);
 		rows.push(row(key, val, isLink ? val : '', 'ok'));
 	}
@@ -76,12 +78,7 @@ function sherlockToData(text) {
 		}
 	}
 
-	// "Об отчёте" → first section
-	const about = raw.find((s) => s.title === 'Об отчёте');
-	if (about) {
-		const r = sectionRows(about.lines);
-		if (r.length) result.sections.push({ title: 'Об отчёте', rows: r });
-	}
+	// skip: "Об отчёте" (meta noise), "Источники в найденных записях" (just counts)
 
 	// "Общая сводка"
 	if (summary) {
@@ -93,19 +90,7 @@ function sherlockToData(text) {
 	const socials = raw.find((s) => /^Социальные профили/.test(s.title));
 	if (socials) {
 		const r = parseSocials(socials.lines);
-		if (r.length) result.sections.push({ title: socials.title, rows: r });
-	}
-
-	// "Источники в найденных записях" — convert to rows list
-	const sources = raw.find((s) => s.title === 'Источники в найденных записях');
-	if (sources) {
-		const r = [];
-		for (const line of sources.lines) {
-			if (!line.trim()) continue;
-			const m = line.match(/^(.+?)\s*—\s*(\d+)\s*запис/);
-			if (m) r.push(row(m[1].trim(), m[2] + ' зап.', '', 'ok'));
-		}
-		if (r.length) result.sections.push({ title: 'Источники', rows: r });
+		if (r.length) result.sections.push({ title: 'Социальные профили', rows: r });
 	}
 
 	// Individual records after "Записи по источникам"
@@ -125,6 +110,29 @@ function sherlockToData(text) {
 	}
 
 	return result.sections.length ? result : null;
+}
+
+// ---------------------------------------------------------------- OSINT check: Sherlock via local bridge
+async function sherlockRows(phone) {
+	let resp;
+	try {
+		resp = await requestUrl({ url: 'http://127.0.0.1:7823/search?q=' + encodeURIComponent(phone), method: 'GET', throw: false });
+	} catch (e) {
+		return [row('Sherlock', 'сервер не запущен — запусти F:\\GithubRepos\\sherlock-bridge\\server.py', '', 'warn')];
+	}
+	const json = typeof resp.json === 'function' ? await resp.json() : resp.json;
+	if (!json || !json.ok) return [row('Ошибка', json && json.error || 'нет ответа', '', 'bad')];
+	const data = sherlockToData(json.text);
+	if (!data) return [row('Sherlock', 'не удалось разобрать ответ бота', '', 'warn')];
+	// flatten all section rows into one list with section prefix
+	const out = [];
+	for (const sec of data.sections) {
+		if (sec.rows.length) {
+			out.push(row('── ' + sec.title + ' ──', '', '', 'ok'));
+			for (const r of sec.rows) out.push(r);
+		}
+	}
+	return out;
 }
 
 class ImportModal extends Modal {

@@ -69,6 +69,7 @@ const CHECKS = {
 	],
 	phone: [
 		check('phone', 'Что говорит сам номер', 'считается на этом компьютере', async (v) => phoneRows(v)),
+		check('sherlock', 'Sherlock (локальный бот)', 'localhost:7823 → @Nebosklon_bot', async (v) => sherlockRows(v)),
 		check('phonelinks', 'Проверить вручную', 'открывается в браузере по нажатию', async (v) => phoneLinkRows(v)),
 	],
 	crypto: [],
