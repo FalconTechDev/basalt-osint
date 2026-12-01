@@ -32,6 +32,9 @@ class OsintView extends ItemView {
 		this.entities = new Map(); this.current = null; this.allowed = new Set(); this.history_ = []; this.origin = null;
 		const el = this.contentEl; el.empty(); el.addClass('bos');
 		const root = this.root_ = el.createDiv({ cls: 'bx' });
+		// behind a gift stands its own picture, blurred
+		this.wall = root.createDiv({ cls: 'bx-sky', attr: { 'aria-hidden': 'true' } }).createDiv({ cls: 'bx-wall' });
+
 		const top = root.createDiv({ cls: 'bx-top' });
 		const left = top.createDiv({ cls: 'bx-glass bx-round' });
 		this.backButton = tool(left, 'lucide-arrow-left', 'Назад', () => this.back());
@@ -66,7 +69,7 @@ class OsintView extends ItemView {
 				this.input.focus();
 			});
 		}
-		this.picker = el.createEl('input', { type: 'file', attr: { accept: 'image/jpeg' } });
+		this.picker = el.createEl('input', { type: 'file', attr: { accept: 'image/*' } });
 		this.picker.hide();
 
 		this.input.addEventListener('input', () => this.showKind());
@@ -79,11 +82,21 @@ class OsintView extends ItemView {
 		this.picker.addEventListener('change', () => { const f = this.picker.files[0]; this.picker.value = ''; if (f) this.photo(f); });
 		el.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
 		el.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) this.photo(f); });
+		// Ctrl+V with a picture or a copied picture file, wherever the focus is while this tab is the open one
+		const onPaste = (e) => {
+			if (!el.isConnected || !this.app.workspace.activeLeaf || this.app.workspace.activeLeaf.view !== this) return;
+			if (e.target && e.target.closest && e.target.closest('.modal-container')) return;
+			const file = pastedPicture(e.clipboardData);
+			if (!file) return;
+			e.preventDefault(); e.stopPropagation(); this.photo(file);
+		};
+		document.addEventListener('paste', onPaste, true);
+		this.register(() => document.removeEventListener('paste', onPaste, true));
 		this.home();
 	}
 
 	async onClose() { for (const e of this.entities.values()) this.forget(e); }
-	forget(e) { e.alive = false; if (e.trace && e.trace.trail) e.trace.trail.stopped = true; }
+	forget(e) { e.alive = false; if (e.blob) { URL.revokeObjectURL(e.blob); e.blob = ''; } if (e.trace && e.trace.trail) e.trace.trail.stopped = true; }
 
 	showKind() {
 		const { type } = detect(this.input.value);
@@ -95,6 +108,8 @@ class OsintView extends ItemView {
 	}
 	closeSearch() { this.root_.removeClass('is-searching'); if (this.current) { this.input.value = this.current.raw; this.showKind(); } }
 	async paste() {
+		const file = pastedPicture(null);
+		if (file) { this.photo(file); return; }
 		let text = ''; try { text = (await navigator.clipboard.readText()).trim(); } catch (e) { /* no access */ }
 		if (!text || text.length > 300 || /\n/.test(text)) { new Notice('В буфере нет одной строки, которую можно проверить'); return; }
 		this.input.value = text; this.showKind(); this.search();
@@ -128,6 +143,12 @@ class OsintView extends ItemView {
 		this.backButton.disabled = false; this.searchButton.disabled = false;
 		this.drawCase();
 		this.fitTiles(entity);
+		this.paint(entity);
+	}
+	paint(entity) {
+		const url = entity && entity.type === 'gift' && this.plugin.data.images !== false ? safeImage(entity.picture) : '';
+		if (url) this.wall.style.backgroundImage = 'url("' + url.replace(/["\\\n]/g, encodeURIComponent) + '")';
+		this.wall.toggleClass('is-on', !!url);
 	}
 	back() {
 		let key;
@@ -141,6 +162,7 @@ class OsintView extends ItemView {
 		this.root_.addClass('is-home'); this.root_.removeClass('is-searching');
 		for (const e of this.entities.values()) e.page.style.display = 'none';
 		this.drawCase();
+		this.paint(null);
 		this.input.focus();
 	}
 	clearCase() {
@@ -162,7 +184,7 @@ class OsintView extends ItemView {
 		const walk = (parent) => {
 			for (const e of all.filter((x) => x.parent === parent)) {
 				if (parent) this.trailBar.createSpan({ cls: 'bx-link', attr: { 'aria-hidden': 'true' } });
-				const bubble = this.trailBar.createDiv({ cls: 'bx-glass bx-bubble is-' + e.type + (e === this.current ? ' is-here' : '') + (parent ? '' : ' is-first'), attr: { role: 'listitem' } });
+				const bubble = this.trailBar.createDiv({ cls: 'bx-glass bx-bubble is-' + e.type + (e === this.current ? ' is-here' : '') + (parent ? '' : ' is-first') + (e.popped ? '' : ' is-new'), attr: { role: 'listitem' } });
 				const open = bubble.createEl('button', { cls: 'bx-bubble-open', attr: { title: KINDS[e.type].label + ': ' + e.value + (e.parent ? ' (найдено в «' + trimmed(e.parent.value, 30) + '»)' : '') } });
 				icon(open, KINDS[e.type].icon);
 				open.createSpan({ text: trimmed(e.value, e === this.current ? 26 : 16), cls: 'bx-bubble-name' });
@@ -170,6 +192,7 @@ class OsintView extends ItemView {
 				open.addEventListener('click', () => this.show(e));
 				tool(bubble, 'lucide-x', 'Забыть', () => this.drop(e));
 				if (e === this.current) here = bubble;
+				e.popped = true;
 				walk(e);
 			}
 		};
@@ -342,6 +365,8 @@ class OsintView extends ItemView {
 		entity.avatar.empty();
 		picture(entity.avatar, url, entity.value, 'bos-face', entity.face_);
 		entity.page.addClass('has-picture');
+		if (entity === this.current) this.paint(entity);
+		if (entity.type === 'gift') tilt(entity.avatar);
 	}
 
 	// the two groups that touch the checked site wait for a button, each on its own tab
@@ -484,6 +509,12 @@ class OsintView extends ItemView {
 			}
 			if (seen.size > 10 && !entity.allNext) chips.createEl('button', { cls: 'bos-next is-all', text: 'Ещё ' + (seen.size - 10) }).addEventListener('click', () => { entity.allNext = true; this.drawSummary(entity); });
 		}
+		const came = entity.came || (entity.came = new Set());
+		for (const box of entity.tabs.get('summary').pane.querySelectorAll('.bos-block, .bos-lead')) {
+			const title = box.querySelector('.bos-block-title, .bos-lead-title');
+			const name = title ? title.textContent.replace(/[:\d]+/g, '') : '';
+			if (name && !came.has(name)) { came.add(name); box.addClass('is-new'); }
+		}
 		if (!flagged.length && !facts.length && !hero && !seen.size && entity.done < entity.total) { const w = entity.facts.createDiv({ cls: 'bx-glass bos-block' }).createDiv({ cls: 'bos-wait' }); for (let i = 0; i < 3; i++) w.createDiv(); }
 	}
 
@@ -547,10 +578,52 @@ class OsintView extends ItemView {
 		let entity = this.entities.get(key);
 		if (!entity) {
 			entity = this.make(key, file.name, { type: 'photo', value: file.name }, null);
+			entity.blob = URL.createObjectURL(file);
+			entity.avatar.empty();
+			const img = entity.avatar.createEl('img', { cls: 'bx-shot', attr: { alt: file.name, src: entity.blob } });
+			const size = new Promise((done) => { img.addEventListener('load', () => done(img.naturalWidth + ' × ' + img.naturalHeight)); img.addEventListener('error', () => done('')); });
 			this.addTab(entity, 'main', 'Метаданные');
-			this.section(entity, 'main', check('exif', 'Метаданные фото', 'файл читается на этом компьютере', async () => exif(await file.arrayBuffer())));
+			this.section(entity, 'main', check('exif', 'Метаданные фото', 'файл читается на этом компьютере', async () => photoRows(file.type, await file.arrayBuffer(), await size)));
 			this.pickTab(entity, 'main');
 		}
 		this.show(entity);
 	}
+}
+
+// a picture in the clipboard: a copied file keeps its metadata, so it is read from disk first
+function pastedPicture(data) {
+	const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp' };
+	try {
+		const raw = require('electron').clipboard.readBuffer('FileNameW');
+		if (raw && raw.length > 2) {
+			const fs = require('fs'), path = require('path'), from = raw.toString('ucs2').replace(/\0+$/, ''), type = MIME[path.extname(from).slice(1).toLowerCase()];
+			if (type && fs.existsSync(from) && fs.statSync(from).size < 80 * 1048576) return new File([fs.readFileSync(from)], path.basename(from), { type, lastModified: fs.statSync(from).mtimeMs });
+		}
+	} catch (e) { /* no electron clipboard */ }
+	const found = data && [...data.files].find((f) => /^image\//.test(f.type));
+	if (found) return found.name === 'image.png' ? new File([found], 'Картинка из буфера ' + new Date().toLocaleTimeString('ru-RU').replace(/:/g, '-') + '.png', { type: found.type }) : found;
+	if (data) return null;
+	try {
+		const shot = require('electron').clipboard.readImage();
+		if (!shot.isEmpty()) return new File([shot.toPNG()], 'Картинка из буфера ' + new Date().toLocaleTimeString('ru-RU').replace(/:/g, '-') + '.png', { type: 'image/png' });
+	} catch (e) { /* no electron clipboard */ }
+	return null;
+}
+function photoRows(type, buf, pixels) {
+	const rows = [['Формат', (type || 'неизвестен').replace('image/', '').toUpperCase()], ['Размер файла', Math.max(1, Math.round(buf.byteLength / 1024)) + ' КБ']];
+	if (pixels) rows.push(['Пикселей', pixels]);
+	const jpeg = buf.byteLength > 2 && new DataView(buf).getUint16(0) === 0xffd8;
+	const shot = jpeg ? exif(buf) : [];
+	return rows.concat(shot.length ? shot : [['Метаданные съёмки', jpeg ? 'в этом файле их нет' : 'не читаются: разбираются только файлы JPEG. У снимка экрана и картинки, скопированной с экрана или из чата, их обычно и нет']]);
+}
+
+// the gift leans after the pointer
+function tilt(box) {
+	if (box.dataset.tilt || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+	box.dataset.tilt = '1';
+	box.addEventListener('pointermove', (e) => {
+		const r = box.getBoundingClientRect(), x = (e.clientX - r.left) / r.width - 0.5, y = (e.clientY - r.top) / r.height - 0.5;
+		box.style.setProperty('--ry', (x * 14).toFixed(1) + 'deg'); box.style.setProperty('--rx', (-y * 14).toFixed(1) + 'deg');
+	});
+	box.addEventListener('pointerleave', () => { box.style.setProperty('--ry', '0deg'); box.style.setProperty('--rx', '0deg'); });
 }

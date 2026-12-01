@@ -294,6 +294,11 @@ function drawTrailPanel(parent, entity, view) {
 			line.setAttribute('d', back ? 'M' + (a.x + 12 + NODE_W / 2) + ' ' + (a.y + 12) + ' C ' + (a.x + NODE_W / 2) + ' ' + (a.y - 40) + ' ' + (x2 + NODE_W / 2) + ' ' + (b.y - 40) + ' ' + (x2 + NODE_W / 2) + ' ' + (b.y + 12) : 'M' + x1 + ' ' + y1 + ' C ' + (x1 + GAP_X / 2) + ' ' + y1 + ' ' + (x2 - GAP_X / 2) + ' ' + y2 + ' ' + x2 + ' ' + y2);
 			line.setAttribute('class', 'bos-edge' + (on ? ' is-on' : '') + (e.back ? ' is-back' : ''));
 			line.setAttribute('stroke-width', String(1.5 + Math.round(e.share * 2)));
+			if (!e.back) {
+				const flow = svg.appendChild(document.createElementNS(SVG, 'path'));
+				flow.setAttribute('d', line.getAttribute('d'));
+				flow.setAttribute('class', 'bos-stream' + (incoming ? ' is-in' : '') + (on ? ' is-on' : ''));
+			}
 			if (!back) {
 				const tag = canvas.createDiv({ cls: 'bos-edge-tag' + (on ? ' is-on' : '') });
 				tag.style.left = x2 - GAP_X + 8 + 'px'; tag.style.top = y2 - 36 + 'px'; tag.style.width = GAP_X - 16 + 'px';
@@ -304,6 +309,8 @@ function drawTrailPanel(parent, entity, view) {
 		for (const n of trail.nodes.values()) {
 			const p = at.get(n.id);
 			const box = canvas.createDiv({ cls: 'bos-node' + (n === trail.root ? ' is-root' : '') + (n.scam ? ' is-bad' : n.stop === 'service' || n.stop === 'busy' ? ' is-stop' : '') + (path.has(n.id) ? ' is-on' : '') + (state.pick === n.id ? ' is-picked' : ''), attr: { tabindex: '0', role: 'button', 'aria-label': 'Кошелёк ' + n.address } });
+			const came = trail.came || (trail.came = new Set());
+			if (!came.has(n.id)) { came.add(n.id); box.addClass('is-new'); box.style.animationDelay = n.depth * 120 + 'ms'; }
 			box.style.left = p.x + 12 + 'px'; box.style.top = p.y + 12 + 'px'; box.style.width = NODE_W + 'px'; box.style.height = NODE_H + 'px';
 			const head = box.createDiv({ cls: 'bos-node-head' });
 			picture(head, '', n.label || n.address, 'is-round is-small', view);
