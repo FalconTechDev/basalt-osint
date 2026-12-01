@@ -89,6 +89,36 @@ async function subdomainRows(domain) {
 	return rows;
 }
 
+// DNS brute-force: common subdomain names checked against real DNS records
+const DNS_BRUTE_NAMES = [
+	'www', 'mail', 'smtp', 'pop', 'pop3', 'imap', 'webmail', 'mx', 'mx1', 'mx2',
+	'ftp', 'sftp', 'ssh', 'vpn', 'remote', 'gateway', 'proxy', 'ns', 'ns1', 'ns2',
+	'api', 'api2', 'api3', 'dev', 'test', 'staging', 'uat', 'qa', 'demo', 'preview',
+	'beta', 'alpha', 'lab', 'old', 'new', 'v2', 'app', 'apps', 'mobile', 'static',
+	'cdn', 'media', 'img', 'images', 'assets', 'files', 'uploads', 'download',
+	'admin', 'cpanel', 'whm', 'plesk', 'wp', 'blog', 'forum', 'shop', 'store',
+	'help', 'support', 'docs', 'wiki', 'status', 'monitor', 'grafana', 'kibana',
+	'git', 'gitlab', 'jenkins', 'ci', 'registry', 'docker', 'k8s', 'cloud',
+	'db', 'database', 'mysql', 'postgres', 'redis', 'elastic', 'search',
+	'm', 'secure', 'login', 'auth', 'sso', 'id', 'connect',
+];
+async function dnsBruteRows(domain) {
+	const found = await pool(DNS_BRUTE_NAMES, 12, async (sub) => {
+		const full = sub + '.' + domain;
+		try {
+			const ips = await dns(full, 'A');
+			if (ips.length) return row(full, ips[0] + (ips.length > 1 ? ' ещё +' + (ips.length - 1) : ''), 'https://' + full + '/');
+			const cname = await dns(full, 'CNAME');
+			if (cname.length) return row(full, '→ ' + cname[0].replace(/\.$/, ''), 'https://' + full + '/');
+		} catch (e) { /* not found */ }
+		return null;
+	});
+	const rows = found.filter(Boolean);
+	if (!rows.length) return [row('DNS-перебор', 'из ' + DNS_BRUTE_NAMES.length + ' частых имён ничего не найдено', '', 'ok')];
+	rows.unshift(row('Найдено поддоменов', String(rows.length) + ' из ' + DNS_BRUTE_NAMES.length + ' частых имён'));
+	return rows;
+}
+
 async function waybackRows(domain) {
 	const j = expect(await get('https://archive.org/wayback/available?url=' + enc(domain)));
 	const s = j.archived_snapshots && j.archived_snapshots.closest;

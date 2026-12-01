@@ -3,7 +3,7 @@
 // subject's own pane on the left and its findings as tiles on the right; at the bottom a dock switches between themes.
 // A subject is fetched once; coming back to it is instant.
 const TABS = {
-	domain: [['net', 'Сеть', ['dns', 'host', 'neighbours']], ['mail', 'Почта и DNS', ['mail', 'dnssec', 'services']], ['names', 'Имена', ['subs', 'lookalike']], ['history', 'Репутация и история', ['rdap', 'standing', 'threat', 'urlscan', 'wayback']], ['site', 'Сайт', []], ['audit', 'Аудит', []]],
+	domain: [['net', 'Сеть', ['dns', 'host', 'neighbours']], ['mail', 'Почта и DNS', ['mail', 'dnssec', 'services']], ['names', 'Имена', ['subs', 'dnsbrute', 'lookalike']], ['history', 'Репутация и история', ['rdap', 'standing', 'threat', 'urlscan', 'wayback']], ['site', 'Сайт', []], ['audit', 'Аудит', []]],
 	ip: [['place', 'Где и чьё', ['geo', 'ptr', 'net', 'routing']], ['surface', 'Порты и соседи', ['ports', 'epss', 'neighbours']], ['rep', 'Репутация', ['bl', 'tor']]],
 	email: [['main', 'Почта и утечки', ['maildomain', 'breaches']], ['who', 'Профили', ['gravatar', 'ghmail']]],
 	user: [['acc', 'Аккаунты', ['accounts', 'byhand']], ['prof', 'Профили', ['ghuser', 'keybase', 'sshkeys']]],

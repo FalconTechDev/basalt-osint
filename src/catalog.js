@@ -10,6 +10,7 @@ const CHECKS = {
 		check('dnssec', 'DNSSEC и CAA', 'dns.google', (v) => dnssecRows(v)),
 		check('host', 'Серверы и порты', 'dns.google, Shodan InternetDB', (v) => hostRows(v)),
 		check('subs', 'Поддомены', 'crt.sh, CertSpotter, HackerTarget', (v) => subdomainRows(v), 'names'),
+		check('dnsbrute', 'DNS-перебор', DNS_BRUTE_NAMES.length + ' частых имён', (v) => dnsBruteRows(v), 'names'),
 		check('wayback', 'Веб-архив', 'archive.org', (v) => waybackRows(v)),
 		check('services', 'Подключённые сервисы', 'TXT-записи, dns.google', (v) => serviceRows(v)),
 		check('standing', 'Рейтинг и HTTPS', 'tranco-list.eu, hstspreload.org', (v) => standingRows(v)),
@@ -23,6 +24,9 @@ const CHECKS = {
 		check('protect', 'Защитные заголовки', 'главная страница сайта', (v, ctx) => protectionRows(ctx, v), 'checks'),
 		check('tls', 'TLS-сертификат', 'соединение с сайтом', (v, ctx) => tlsRows(ctx, v)),
 		check('files', 'Открытые описания', 'security.txt, robots.txt, sitemap', (v, ctx) => publicFileRows(ctx, v)),
+		check('waf', 'WAF и CDN', 'заголовки ответа и пробный запрос', (v, ctx) => wafRows(ctx, v), 'checks'),
+		check('crawl', 'Краулер', 'email, телефоны, соцсети и ссылки с главной', (v, ctx) => crawlRows(ctx, v)),
+		check('deepcrawl', 'Глубокий краулер', 'до 20 страниц: email, телефоны, формы, соцсети', (v, ctx) => deepCrawlRows(ctx, v)),
 	],
 	audit: [
 		check('paths', 'Открытые служебные файлы', PATHS.length + ' частых путей', (v, ctx) => exposedRows(ctx, v), 'checks'),
@@ -30,6 +34,8 @@ const CHECKS = {
 		check('cors', 'CORS', 'запрос с чужим Origin', (v, ctx) => corsRows(ctx, v), 'checks'),
 		check('methods', 'Методы сервера', 'запрос OPTIONS', (v, ctx) => methodRows(ctx, v), 'checks'),
 		check('takeover', 'Перехват поддоменов', 'CNAME до 80 имён', (v, ctx) => takeoverRows(ctx, v), 'checks'),
+		check('dirlist', 'Листинг папок', DIR_PATHS.length + ' частых папок', (v, ctx) => dirListRows(ctx, v), 'checks'),
+		check('sqlxss', 'SQL и XSS пробы', 'URL-параметры и формы', (v, ctx) => sqlXssRows(ctx, v), 'checks'),
 	],
 	ip: [
 		check('geo', 'Где находится', 'ipwho.is', (v) => geoRows(v)),
