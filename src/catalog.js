@@ -27,6 +27,8 @@ const CHECKS = {
 		check('waf', 'WAF и CDN', 'заголовки ответа и пробный запрос', (v, ctx) => wafRows(ctx, v), 'checks'),
 		check('crawl', 'Краулер', 'email, телефоны, соцсети и ссылки с главной', (v, ctx) => crawlRows(ctx, v)),
 		check('deepcrawl', 'Глубокий краулер', 'до 20 страниц: email, телефоны, формы, соцсети', (v, ctx) => deepCrawlRows(ctx, v)),
+		check('cvebanner', 'CVE по баннеру', 'сервер и X-Powered-By → известные CVE', (v, ctx) => cveBannerRows(ctx, v), 'checks'),
+		check('jsendpoints', 'Эндпоинты в JS', 'API-пути и внутренние адреса в скриптах', (v, ctx) => jsEndpointsRows(ctx, v)),
 	],
 	audit: [
 		check('paths', 'Открытые служебные файлы', PATHS.length + ' частых путей', (v, ctx) => exposedRows(ctx, v), 'checks'),
@@ -36,6 +38,10 @@ const CHECKS = {
 		check('takeover', 'Перехват поддоменов', 'CNAME до 80 имён', (v, ctx) => takeoverRows(ctx, v), 'checks'),
 		check('dirlist', 'Листинг папок', DIR_PATHS.length + ' частых папок', (v, ctx) => dirListRows(ctx, v), 'checks'),
 		check('sqlxss', 'SQL и XSS пробы', 'URL-параметры и формы', (v, ctx) => sqlXssRows(ctx, v), 'checks'),
+		check('nuclei', 'Nuclei-шаблоны', NUCLEI.length + ' проверок CVE и мискофигов', (v, ctx) => nucleiRows(ctx, v), 'checks'),
+		check('portscan', 'TCP-сканер портов', COMMON_PORTS.length + ' портов через DNS', (v) => portScanRows(v), 'checks'),
+		check('openredirect', 'Открытые редиректы', 'URL-параметры и пути', (v, ctx) => openRedirectRows(ctx, v), 'checks'),
+		check('hostheader', 'Host Header Injection', 'Host и X-Forwarded-Host', (v, ctx) => hostHeaderRows(ctx, v), 'checks'),
 	],
 	ip: [
 		check('geo', 'Где находится', 'ipwho.is', (v) => geoRows(v)),
