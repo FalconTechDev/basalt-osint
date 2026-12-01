@@ -176,7 +176,7 @@ function lookalikes(domain) {
 async function lookalikeRows(domain) {
 	const list = lookalikes(domain);
 	let failed = 0;
-	const found = await pool(list, 8, async (name) => { try { const ips = await dns(name, 'A'); return ips.length ? row(name, 'зарегистрирован и отвечает: ' + ips.slice(0, 2).join(', '), '', 'warn') : null; } catch (e) { failed++; return null; } });
+	const found = await pool(list, 8, async (name) => { try { const ips = await dns(name, 'A'); return ips.length ? row(name, 'зарегистрирован и отвечает: ' + ips.slice(0, 2).join(', ')) : null; } catch (e) { failed++; return null; } });
 	const rows = found.filter(Boolean);
 	rows.push(row('Проверено', list.length + ' похожих имён' + (failed ? ', без ответа: ' + failed : '') + '. Занятое имя ещё не значит, что оно чужое или вредное'));
 	return rows;

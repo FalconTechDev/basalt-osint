@@ -1,6 +1,7 @@
-// ---------------------------------------------------------------- the tab: an investigation
-// On the left the case: everything looked up, each thing under the one it was found from. In the middle one subject at
-// a time: a summary first, then tabs by theme. A subject is fetched once; coming back to it is instant.
+// ---------------------------------------------------------------- the tab: panes of glass over a soft light
+// Nothing is pinned to the edges. On top float the subjects already looked up and the search line; under them the
+// subject's own pane on the left and its findings as tiles on the right; at the bottom a dock switches between themes.
+// A subject is fetched once; coming back to it is instant.
 const TABS = {
 	domain: [['net', 'Сеть', ['dns', 'host', 'neighbours']], ['mail', 'Почта и DNS', ['mail', 'dnssec', 'services']], ['names', 'Имена', ['subs', 'lookalike']], ['history', 'Репутация и история', ['rdap', 'standing', 'threat', 'urlscan', 'wayback']], ['site', 'Сайт', []], ['audit', 'Аудит', []]],
 	ip: [['place', 'Где и чьё', ['geo', 'ptr', 'net', 'routing']], ['surface', 'Порты и соседи', ['ports', 'epss', 'neighbours']], ['rep', 'Репутация', ['bl', 'tor']]],
@@ -14,8 +15,11 @@ const TABS = {
 	photo: [['main', 'Метаданные', []]],
 };
 // what the summary shows from each kind of subject: [check, how many rows]
-const KEY_FACTS = { domain: [['rdap', 4], ['dns', 3], ['standing', 1]], ip: [['geo', 4], ['ptr', 1], ['ports', 2]], email: [['maildomain', 2], ['breaches', 1]], user: [['ghuser', 4]], crypto: [['account', 5], ['wallet', 1]], tx: [['tx', 6]], gift: [['gift', 6]], phone: [['phone', 5]], text: [], photo: [] };
-const START_GROUPS = [['Блокчейн и Telegram', ['crypto', 'gift', 'tx']], ['Люди и контакты', ['user', 'email', 'phone']], ['Сайты и сети', ['domain', 'ip']], ['Прочее', ['text', 'photo']]];
+const KEY_FACTS = { domain: [['rdap', 4], ['dns', 3], ['standing', 1]], ip: [['geo', 4], ['ptr', 1], ['ports', 2]], email: [['maildomain', 2], ['breaches', 1]], user: [['ghuser', 4]], crypto: [['account', 5], ['wallet', 1]], tx: [['tx', 6]], gift: [['gift', 6], ['giftowner', 3]], phone: [['phone', 5]], text: [], photo: [] };
+const START = ['crypto', 'gift', 'tx', 'user', 'email', 'phone', 'domain', 'ip', 'photo'];
+const DOCK_ICONS = { summary: 'lucide-sparkles', net: 'lucide-network', mail: 'lucide-mail', names: 'lucide-signature', history: 'lucide-history', site: 'lucide-activity', audit: 'lucide-shield-check', place: 'lucide-map-pin', surface: 'lucide-server', rep: 'lucide-shield-alert', main: 'lucide-list', who: 'lucide-contact', acc: 'lucide-users', prof: 'lucide-id-card', wallet: 'lucide-wallet', trace: 'lucide-route', peers: 'lucide-arrow-left-right', ops: 'lucide-list-ordered', assets: 'lucide-gift', gift: 'lucide-gift', owner: 'lucide-user-round', search: 'lucide-search' };
+// tiles that need the whole width
+const WIDE = new Set(['gallery', 'peers', 'timeline', 'accounts', 'gift', 'names']);
 const trimmed = (s, n) => (s.length > n ? s.slice(0, Math.ceil(n / 2)) + '…' + s.slice(-Math.floor(n / 2) + 1) : s);
 
 class OsintView extends ItemView {
@@ -27,35 +31,51 @@ class OsintView extends ItemView {
 	async onOpen() {
 		this.entities = new Map(); this.current = null; this.allowed = new Set(); this.history_ = []; this.origin = null;
 		const el = this.contentEl; el.empty(); el.addClass('bos');
-		const app = el.createDiv({ cls: 'bos-app' });
+		const root = this.root_ = el.createDiv({ cls: 'bx' });
+		const top = root.createDiv({ cls: 'bx-top' });
+		const left = top.createDiv({ cls: 'bx-glass bx-round' });
+		this.backButton = tool(left, 'lucide-arrow-left', 'Назад', () => this.back());
+		tool(left, 'lucide-plus', 'Новый поиск', () => this.home());
+		this.trailBar = top.createDiv({ cls: 'bx-trail', attr: { role: 'list', 'aria-label': 'Что уже проверено' } });
+		const right = top.createDiv({ cls: 'bx-glass bx-round' });
+		this.searchButton = tool(right, 'lucide-search', 'Искать другое', () => this.openSearch());
+		tool(right, 'lucide-image', 'Метаданные фото', () => this.picker.click());
+		tool(right, 'lucide-settings', 'Настройки и ключи', () => this.plugin.openSettings());
+		this.clearButton = tool(right, 'lucide-eraser', 'Забыть всё проверенное', () => this.clearCase());
 
-		const rail = app.createDiv({ cls: 'bos-rail' });
-		const fresh = button(rail, 'lucide-plus', 'Новый поиск', 'mod-cta bos-new');
-		fresh.addEventListener('click', () => this.home());
-		rail.createDiv({ text: 'Дело', cls: 'bos-rail-title' });
-		this.tree = rail.createDiv({ cls: 'bos-tree', attr: { role: 'list', 'aria-label': 'Что уже проверено' } });
-		const foot = rail.createDiv({ cls: 'bos-rail-foot' });
-		tool(foot, 'lucide-image', 'Метаданные фото', () => this.picker.click());
-		tool(foot, 'lucide-settings', 'Настройки и ключи', () => this.plugin.openSettings());
-		this.clearButton = tool(foot, 'lucide-eraser', 'Очистить дело', () => this.clearCase());
+		this.stage = root.createDiv({ cls: 'bx-stage' });
 
-		const main = app.createDiv({ cls: 'bos-main' });
-		const top = main.createDiv({ cls: 'bos-top' });
-		this.backButton = tool(top, 'lucide-arrow-left', 'Назад', () => this.back());
-		const box = top.createDiv({ cls: 'bos-search' });
-		icon(box, 'lucide-search', 'bos-lens');
-		this.input = box.createEl('input', { type: 'text', attr: { placeholder: 'Сайт, IP, email, @ник, +телефон, кошелёк, подарок или текст', spellcheck: 'false', 'aria-label': 'Что искать' } });
+		// one search line: in the middle of an empty screen, or dropped down over a subject
+		this.shade = root.createDiv({ cls: 'bx-shade' });
+		const spot = this.spot = root.createDiv({ cls: 'bx-spot' });
+		const box = spot.createDiv({ cls: 'bx-glass bx-search' });
+		icon(box, 'lucide-search', 'bx-lens');
+		this.input = box.createEl('input', { type: 'text', attr: { placeholder: 'Вставьте что угодно', spellcheck: 'false', 'aria-label': 'Что искать' } });
 		this.kind = box.createSpan({ cls: 'bos-kind' });
 		tool(box, 'lucide-clipboard-paste', 'Вставить из буфера и найти', () => this.paste());
-		this.go = button(box, '', 'Найти', 'mod-cta');
-		this.narrow = main.createDiv({ cls: 'bos-narrow-case' });
-		this.stage = main.createDiv({ cls: 'bos-stage' });
+		this.go = button(box, 'lucide-arrow-right', '', 'bx-go');
+		this.go.setAttribute('aria-label', 'Найти');
+		const kinds = spot.createDiv({ cls: 'bx-kinds' });
+		for (const key of START) {
+			const k = KINDS[key], b = kinds.createEl('button', { cls: 'bx-glass bx-kind is-' + key, attr: { title: k.what } });
+			icon(b, k.icon);
+			b.createSpan({ text: key === 'domain' ? 'Сайт' : key === 'gift' ? 'Подарок' : k.label });
+			b.addEventListener('click', () => {
+				if (key === 'photo') { this.picker.click(); return; }
+				this.input.setAttribute('placeholder', k.example);
+				this.input.focus();
+			});
+		}
 		this.picker = el.createEl('input', { type: 'file', attr: { accept: 'image/jpeg' } });
 		this.picker.hide();
 
 		this.input.addEventListener('input', () => this.showKind());
-		this.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.search(); });
+		this.input.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter') this.search();
+			else if (e.key === 'Escape' && this.current) { e.stopPropagation(); this.closeSearch(); }
+		});
 		this.go.addEventListener('click', () => this.search());
+		this.shade.addEventListener('click', () => this.closeSearch());
 		this.picker.addEventListener('change', () => { const f = this.picker.files[0]; this.picker.value = ''; if (f) this.photo(f); });
 		el.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
 		el.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) this.photo(f); });
@@ -69,6 +89,11 @@ class OsintView extends ItemView {
 		const { type } = detect(this.input.value);
 		this.kind.setText(type === 'empty' ? '' : KINDS[type].label);
 	}
+	openSearch() {
+		this.root_.addClass('is-searching');
+		this.input.value = ''; this.showKind(); this.input.focus();
+	}
+	closeSearch() { this.root_.removeClass('is-searching'); if (this.current) { this.input.value = this.current.raw; this.showKind(); } }
 	async paste() {
 		let text = ''; try { text = (await navigator.clipboard.readText()).trim(); } catch (e) { /* no access */ }
 		if (!text || text.length > 300 || /\n/.test(text)) { new Notice('В буфере нет одной строки, которую можно проверить'); return; }
@@ -97,11 +122,12 @@ class OsintView extends ItemView {
 	show(entity) {
 		if (this.current && this.current !== entity) this.history_.push(this.current.key);
 		this.current = entity;
-		if (this.welcome) { this.welcome.remove(); this.welcome = null; }
+		this.root_.removeClass('is-home'); this.root_.removeClass('is-searching');
 		for (const e of this.entities.values()) e.page.style.display = e === entity ? '' : 'none';
 		this.input.value = entity.raw; this.showKind();
-		this.backButton.disabled = false;
+		this.backButton.disabled = false; this.searchButton.disabled = false;
 		this.drawCase();
+		this.fitTiles(entity);
 	}
 	back() {
 		let key;
@@ -109,30 +135,11 @@ class OsintView extends ItemView {
 		this.home();
 	}
 	home() {
-		this.current = null; this.history_ = []; this.input.value = ''; this.showKind(); this.backButton.disabled = true;
+		this.current = null; this.history_ = []; this.input.value = ''; this.showKind();
+		this.input.setAttribute('placeholder', 'Вставьте что угодно');
+		this.backButton.disabled = true; this.searchButton.disabled = true;
+		this.root_.addClass('is-home'); this.root_.removeClass('is-searching');
 		for (const e of this.entities.values()) e.page.style.display = 'none';
-		if (this.welcome) this.welcome.remove();
-		const w = this.welcome = this.stage.createDiv({ cls: 'bos-welcome' });
-		w.createDiv({ text: 'Что проверяем?', cls: 'bos-welcome-title' });
-		w.createDiv({ text: 'Вставьте что угодно в строку сверху: тип определится сам. Всё найденное складывается в «Дело» слева и живёт, пока открыта вкладка.', cls: 'bos-muted' });
-		for (const [title, keys] of START_GROUPS) {
-			const group = w.createDiv({ cls: 'bos-group' });
-			group.createDiv({ text: title, cls: 'bos-group-title' });
-			const tiles = group.createDiv({ cls: 'bos-tiles' });
-			for (const key of keys) {
-				const k = KINDS[key], t = tiles.createEl('button', { cls: 'bos-tile is-' + key });
-				icon(t, k.icon);
-				const words = t.createDiv({ cls: 'bos-tile-words' });
-				words.createDiv({ text: k.label, cls: 'bos-tile-name' });
-				words.createDiv({ text: k.what, cls: 'bos-muted' });
-				words.createDiv({ text: k.example, cls: 'bos-example' });
-				t.addEventListener('click', () => {
-					if (key === 'photo') { this.picker.click(); return; }
-					this.input.setAttribute('placeholder', 'Например: ' + k.example);
-					this.input.focus();
-				});
-			}
-		}
 		this.drawCase();
 		this.input.focus();
 	}
@@ -146,29 +153,28 @@ class OsintView extends ItemView {
 		this.forget(entity); entity.page.remove(); this.entities.delete(entity.key);
 		if (this.current === entity) { this.current = null; this.back(); } else this.drawCase();
 	}
+	// bubbles in the order of the investigation: a thing stands right after the one it was found in, joined to it by a dash
 	drawCase() {
-		this.tree.empty(); this.narrow.empty();
+		this.trailBar.empty();
 		this.clearButton.disabled = !this.entities.size;
-		if (!this.entities.size) { this.tree.createDiv({ text: 'Пока пусто', cls: 'bos-muted bos-tree-empty' }); return; }
 		const all = [...this.entities.values()];
-		const walk = (parent, depth) => {
+		let here = null;
+		const walk = (parent) => {
 			for (const e of all.filter((x) => x.parent === parent)) {
-				const line = this.tree.createDiv({ cls: 'bos-leaf' + (e === this.current ? ' is-here' : ''), attr: { role: 'listitem' } });
-				line.style.paddingLeft = 6 + Math.min(depth, 5) * 13 + 'px';
-				const open = line.createEl('button', { cls: 'bos-leaf-open', attr: { title: KINDS[e.type].label + ': ' + e.value } });
-				icon(open, KINDS[e.type].icon, 'is-' + e.type);
-				open.createSpan({ text: trimmed(e.value, 22), cls: 'bos-leaf-name' });
+				if (parent) this.trailBar.createSpan({ cls: 'bx-link', attr: { 'aria-hidden': 'true' } });
+				const bubble = this.trailBar.createDiv({ cls: 'bx-glass bx-bubble is-' + e.type + (e === this.current ? ' is-here' : '') + (parent ? '' : ' is-first'), attr: { role: 'listitem' } });
+				const open = bubble.createEl('button', { cls: 'bx-bubble-open', attr: { title: KINDS[e.type].label + ': ' + e.value + (e.parent ? ' (найдено в «' + trimmed(e.parent.value, 30) + '»)' : '') } });
+				icon(open, KINDS[e.type].icon);
+				open.createSpan({ text: trimmed(e.value, e === this.current ? 26 : 16), cls: 'bx-bubble-name' });
 				open.createSpan({ cls: 'bos-dot ' + this.mood(e) });
 				open.addEventListener('click', () => this.show(e));
-				tool(line, 'lucide-x', 'Убрать из дела', () => this.drop(e));
-				walk(e, depth + 1);
+				tool(bubble, 'lucide-x', 'Забыть', () => this.drop(e));
+				if (e === this.current) here = bubble;
+				walk(e);
 			}
 		};
-		walk(null, 0);
-		for (const e of all) {
-			const b = this.narrow.createEl('button', { cls: 'bos-chip is-link' + (e === this.current ? ' is-on' : ''), text: trimmed(e.value, 18) });
-			b.addEventListener('click', () => this.show(e));
-		}
+		walk(null);
+		if (here && here.scrollIntoView && this.trailBar.scrollWidth > this.trailBar.clientWidth) this.trailBar.scrollLeft = here.offsetLeft - this.trailBar.clientWidth / 2;
 	}
 	mood(e) {
 		if (e.done < e.total) return 'is-wait';
@@ -184,26 +190,29 @@ class OsintView extends ItemView {
 		// the drawers of rows see the subject they draw for, not whatever happens to be open
 		entity.face_ = { subject: value_, plugin: this.plugin, lookup: (t) => this.lookup(t, entity), graph: (rows) => this.graph(rows, entity), trailToBoard: (trail) => this.trailToBoard(trail, entity), saveRows: (title, source, rows) => this.saveRows(entity, title, source, rows) };
 
-		const page = entity.page = this.stage.createDiv({ cls: 'bos-subject-page' });
-		const hero = page.createDiv({ cls: 'bos-hero is-' + type });
-		entity.avatar = hero.createDiv({ cls: 'bos-subject-face' });
+		const page = entity.page = this.stage.createDiv({ cls: 'bx-page is-' + type });
+		const side = page.createDiv({ cls: 'bx-glass bx-id' });
+		entity.avatar = side.createDiv({ cls: 'bos-subject-face bx-portrait' });
 		icon(entity.avatar, KINDS[type].icon, 'bos-subject-icon');
-		const words = hero.createDiv({ cls: 'bos-subject-text' });
-		words.createDiv({ text: KINDS[type].label, cls: 'bos-eyebrow' });
+		const words = side.createDiv({ cls: 'bx-id-words' });
+		words.createDiv({ text: KINDS[type].label, cls: 'bx-eyebrow' });
 		value(words, value_, 'bos-name');
-		entity.state = words.createDiv({ cls: 'bos-muted' });
-		const acts = hero.createDiv({ cls: 'bos-acts' });
-		entity.quick = button(acts, 'lucide-corner-down-right', 'Туда же');
-		entity.quick.addEventListener('click', () => this.saveSame(entity));
+		const live = side.createDiv({ cls: 'bx-live' });
+		entity.meter = live.createDiv({ cls: 'bx-ring' });
+		entity.state = live.createDiv({ cls: 'bos-muted' });
+		entity.counts = side.createDiv({ cls: 'bx-counts' });
+		const acts = side.createDiv({ cls: 'bx-acts' });
 		entity.save = button(acts, 'lucide-save', 'Сохранить…', 'mod-cta');
 		entity.save.disabled = true;
 		entity.save.addEventListener('click', () => this.saveDialog(entity));
+		entity.quick = button(acts, 'lucide-corner-down-right', 'Туда же');
+		entity.quick.addEventListener('click', () => this.saveSame(entity));
 		this.showQuick(entity);
-		entity.meter = page.createDiv({ cls: 'bos-progress' }).createSpan();
-		entity.originBar = page.createDiv();
-		entity.bar = page.createDiv({ cls: 'bos-tabbar', attr: { role: 'tablist' } });
-		entity.scroll = page.createDiv({ cls: 'bos-scroll' });
-		entity.panes = entity.scroll.createDiv({ cls: 'bos-panes' });
+		entity.originBar = side.createDiv();
+
+		entity.scroll = page.createDiv({ cls: 'bx-scroll' });
+		entity.panes = entity.scroll.createDiv({ cls: 'bx-panes' });
+		entity.bar = page.createDiv({ cls: 'bx-glass bx-dock', attr: { role: 'tablist', 'aria-label': 'Разделы' } });
 
 		this.addTab(entity, 'summary', 'Сводка');
 		entity.attention = entity.tabs.get('summary').pane.createDiv();
@@ -211,7 +220,7 @@ class OsintView extends ItemView {
 		entity.next = entity.tabs.get('summary').pane.createDiv();
 
 		if (type === 'photo') return entity;
-		if (type === 'ip' && isLocalIp(value_)) { entity.tabs.get('summary').pane.createDiv({ text: 'Это адрес локальной сети: в открытых реестрах о нём ничего нет, никуда он не отправлен.', cls: 'bos-card bos-note' }); this.progress(entity); return entity; }
+		if (type === 'ip' && isLocalIp(value_)) { entity.tabs.get('summary').pane.createDiv({ text: 'Это адрес локальной сети: в открытых реестрах о нём ничего нет, никуда он не отправлен.', cls: 'bx-glass bos-note' }); this.progress(entity); return entity; }
 
 		const checks = checksFor(type, value_);
 		const layout = TABS[type] || [];
@@ -232,10 +241,11 @@ class OsintView extends ItemView {
 	}
 
 	addTab(entity, id, title) {
-		const b = entity.bar.createEl('button', { cls: 'bos-tab', attr: { role: 'tab', 'aria-selected': 'false' } });
-		b.createSpan({ text: title });
+		const b = entity.bar.createEl('button', { cls: 'bx-dock-item', attr: { role: 'tab', 'aria-selected': 'false', title } });
+		icon(b, DOCK_ICONS[id] || 'lucide-circle');
+		b.createSpan({ text: title, cls: 'bx-dock-name' });
 		const mark = b.createSpan({ cls: 'bos-tab-mark' });
-		const pane = entity.panes.createDiv({ cls: 'bos-pane', attr: { role: 'tabpanel' } });
+		const pane = entity.panes.createDiv({ cls: 'bx-pane is-' + id, attr: { role: 'tabpanel' } });
 		pane.style.display = 'none';
 		b.addEventListener('click', () => this.pickTab(entity, id));
 		entity.tabs.set(id, { button: b, mark, pane, sections: [] });
@@ -249,27 +259,47 @@ class OsintView extends ItemView {
 		const t = entity.tabs.get(id);
 		if (id === 'trace' && !t.built) { t.built = true; drawTrailPanel(t.pane, entity, entity.face_); }
 		if (entity.scroll) entity.scroll.scrollTop = 0;
+		this.fitTiles(entity);
+	}
+	// a tall tile shows its beginning and a way to the rest: no tile pushes the others off the screen
+	fitTiles(entity) {
+		if (!entity || !entity.tabs.has(entity.tab)) return;
+		window.requestAnimationFrame(() => {
+			for (const s of entity.tabs.get(entity.tab).sections) {
+				const { el, body, wide } = s.card;
+				if (wide || !body.clientHeight || el.classList.contains('is-whole')) continue;
+				const tall = body.scrollHeight > 400;
+				el.classList.toggle('is-clipped', tall);
+				if (tall && !s.card.more) {
+					s.card.more = el.createEl('button', { cls: 'bx-more', text: 'Показать всё' });
+					s.card.more.addEventListener('click', () => {
+						const whole = el.classList.toggle('is-whole');
+						el.classList.toggle('is-clipped', !whole);
+						s.card.more.setText(whole ? 'Свернуть' : 'Показать всё');
+					});
+				}
+			}
+		});
 	}
 
 	// ---------- blocks of results ----------
-	card(entity, tab, title, source, before) {
+	card(entity, tab, title, source, before, wide) {
 		const pane = entity.tabs.get(tab).pane;
-		const el = pane.createDiv({ cls: 'bos-card' });
+		const el = pane.createDiv({ cls: 'bx-glass bx-tile' + (wide ? ' is-wide' : '') });
 		if (before) pane.insertBefore(el, before);
-		const head = el.createDiv({ cls: 'bos-head' });
-		const fold = head.createEl('button', { cls: 'bos-fold', attr: { 'aria-label': 'Свернуть или развернуть', 'aria-expanded': 'true' } });
-		icon(fold, 'lucide-chevron-down', 'bos-chevron');
-		fold.createSpan({ text: title, cls: 'bos-title' });
-		fold.addEventListener('click', () => fold.setAttribute('aria-expanded', String(!el.classList.toggle('is-folded'))));
-		const count = head.createSpan({ cls: 'bos-count' });
-		head.createSpan({ text: source, cls: 'bos-src' });
+		const head = el.createDiv({ cls: 'bx-tile-head' });
+		const name = head.createDiv({ cls: 'bx-tile-name' });
+		const line = name.createDiv({ cls: 'bx-tile-line' });
+		line.createSpan({ text: title, cls: 'bos-title' });
+		const count = line.createSpan({ cls: 'bos-count' });
+		name.createDiv({ text: source, cls: 'bos-src', attr: { title: source } });
 		const tools = head.createDiv({ cls: 'bos-tools' });
 		const body = el.createDiv({ cls: 'bos-body' });
-		return { el, count, tools, body };
+		return { el, count, tools, body, wide: !!wide, more: null };
 	}
 
 	async section(entity, tab, c, before) {
-		const card = this.card(entity, tab, c.title, c.source, before);
+		const card = this.card(entity, tab, c.title, c.source, before, WIDE.has(c.draw));
 		const data = { title: c.title, source: c.source, rows: [], error: '', ready: false };
 		const section = { id: c.id, tab, data, card, check: c };
 		entity.sections.set(c.title, section);
@@ -280,6 +310,7 @@ class OsintView extends ItemView {
 			const wait = card.body.createDiv({ cls: 'bos-wait', attr: { role: 'status', 'aria-label': 'Загружается' } });
 			for (let i = 0; i < 3; i++) wait.createDiv();
 			data.error = ''; data.rows = []; data.ready = false;
+			card.el.classList.remove('is-clipped', 'is-whole'); if (card.more) { card.more.remove(); card.more = null; }
 			this.progress(entity);
 			let rows = [], error = '';
 			try { rows = await c.run(entity.value, entity.ctx); } catch (e) { error = e.message || String(e); }
@@ -299,6 +330,7 @@ class OsintView extends ItemView {
 				if (!entity.picture && this.plugin.data.images !== false) this.showFace(entity, pictureOf(rows));
 			}
 			tool(card.tools, 'lucide-save', 'Сохранить только этот раздел', () => this.saveDialog(entity, [data]));
+			if (entity === this.current) this.fitTiles(entity);
 			return true;
 		};
 		if (await load()) { entity.done++; this.progress(entity); }
@@ -309,12 +341,13 @@ class OsintView extends ItemView {
 		entity.picture = url;
 		entity.avatar.empty();
 		picture(entity.avatar, url, entity.value, 'bos-face', entity.face_);
+		entity.page.addClass('has-picture');
 	}
 
 	// the two groups that touch the checked site wait for a button, each on its own tab
 	gate(entity, which) {
 		const v = entity.value, tab = entity.tabs.get(which), checks = which === 'site' ? CHECKS.visit : CHECKS.audit;
-		const box = tab.pane.createDiv({ cls: 'bos-gate-box' });
+		const box = tab.pane.createDiv({ cls: 'bx-glass bos-gate-box' });
 		icon(box, which === 'site' ? 'lucide-activity' : 'lucide-shield-check', 'bos-gate-icon');
 		box.createDiv({ text: which === 'site' ? 'Проверка самого сайта' : 'Аудит безопасности', cls: 'bos-gate-title' });
 		box.createDiv({ text: which === 'site' ? 'Обычный заход, как из браузера: ответ, защитные заголовки, сертификат, robots.txt и security.txt. Сайт увидит ваш IP.' : 'Открытые служебные файлы, ключи в JavaScript, CORS, методы и перехват поддоменов. Это десятки запросов, они видны в журналах сайта.', cls: 'bos-muted' });
@@ -336,7 +369,7 @@ class OsintView extends ItemView {
 
 	queryPane(entity) {
 		this.addTab(entity, 'search', 'Поисковики');
-		const card = this.card(entity, 'search', 'Поисковые запросы', 'открываются в браузере');
+		const card = this.card(entity, 'search', 'Поисковые запросы', 'открываются в браузере', null, true);
 		for (const [name, q] of queries(entity.value, entity.type)) {
 			const line = card.body.createDiv({ cls: 'bos-query' });
 			const left = line.createDiv({ cls: 'bos-query-text' });
@@ -350,8 +383,17 @@ class OsintView extends ItemView {
 	progress(entity) {
 		const list = [...entity.sections.values()], failed = list.filter((s) => s.data.error).length, left = entity.total - entity.done;
 		entity.state.setText(!entity.total ? '' : left > 0 ? 'Получено ' + entity.done + ' из ' + entity.total : failed ? 'Готово, не ответили: ' + failed : 'Готово');
-		entity.meter.style.width = (entity.total ? (100 * entity.done) / entity.total : 100) + '%';
-		entity.meter.parentElement.toggleClass('is-done', left <= 0);
+		entity.meter.style.setProperty('--done', String(entity.total ? Math.round((100 * entity.done) / entity.total) : 100));
+		entity.meter.toggleClass('is-done', left <= 0);
+		const flat = list.flatMap((s) => s.data.rows), bad = flat.filter((r) => r[3] === 'bad').length, warn = flat.filter((r) => r[3] === 'warn').length;
+		entity.counts.empty();
+		for (const [n, cls, label] of [[bad, 'is-bad', 'проблем'], [warn, 'is-warn', 'замечаний']]) {
+			if (!n) continue;
+			const b = entity.counts.createEl('button', { cls: 'bx-count ' + cls });
+			b.createSpan({ text: String(n), cls: 'bx-count-n' });
+			b.createSpan({ text: label });
+			b.addEventListener('click', () => this.pickTab(entity, 'summary'));
+		}
 		for (const [id, tab] of entity.tabs) {
 			if (id === 'summary') continue;
 			const rows = tab.sections.flatMap((s) => s.data.rows), bad = rows.filter((r) => r[3] === 'bad').length, warn = rows.filter((r) => r[3] === 'warn').length;
@@ -371,14 +413,15 @@ class OsintView extends ItemView {
 		const flagged = list.flatMap((s) => s.data.rows.filter((r) => r[3] === 'bad' || r[3] === 'warn').map((r) => ({ s, r }))).sort((a, b) => (a.r[3] === b.r[3] ? 0 : a.r[3] === 'bad' ? -1 : 1));
 		entity.attention.empty();
 		if (flagged.length) {
-			const box = entity.attention.createDiv({ cls: 'bos-block' });
+			const box = entity.attention.createDiv({ cls: 'bx-glass bos-block' });
 			box.createDiv({ text: 'Требует внимания: ' + flagged.length, cls: 'bos-block-title' });
 			for (const { s, r } of flagged.slice(0, 8)) {
 				const line = box.createEl('button', { cls: 'bos-flag is-' + r[3] });
 				line.createSpan({ cls: 'bos-dot is-' + r[3] });
-				line.createSpan({ text: s.data.title + ' · ' + r[0], cls: 'bos-flag-where' });
-				line.createSpan({ text: r[1], cls: 'bos-flag-what' });
-				line.addEventListener('click', () => { this.pickTab(entity, s.tab); s.card.el.classList.remove('is-folded'); s.card.el.scrollIntoView({ block: 'start' }); });
+				const words = line.createDiv({ cls: 'bos-flag-words' });
+				words.createDiv({ text: r[1], cls: 'bos-flag-what' });
+				words.createDiv({ text: s.data.title + ' · ' + trimmed(r[0], 22), cls: 'bos-flag-where' });
+				line.addEventListener('click', () => { this.pickTab(entity, s.tab); s.card.el.scrollIntoView({ block: 'start' }); });
 			}
 			if (flagged.length > 8) box.createDiv({ text: 'и ещё ' + (flagged.length - 8) + ' во вкладках', cls: 'bos-muted' });
 		}
@@ -390,7 +433,7 @@ class OsintView extends ItemView {
 		}
 		const gift = list.find((s) => s.id === 'gift'), hero = gift && gift.data.rows.find((r) => r.media && r.media.hero);
 		if (facts.length || hero) {
-			const box = entity.facts.createDiv({ cls: 'bos-block' });
+			const box = entity.facts.createDiv({ cls: 'bx-glass bos-block' });
 			box.createDiv({ text: 'Главное', cls: 'bos-block-title' });
 			const row_ = box.createDiv({ cls: hero ? 'bos-facts-with-picture' : '' });
 			if (hero) picture(row_, hero.media.hero, entity.value, 'bos-summary-pic', entity.face_);
@@ -401,8 +444,16 @@ class OsintView extends ItemView {
 				value(t, r[1].length > 140 ? r[1].slice(0, 140) + '…' : r[1]).setAttribute('title', s.data.title);
 			}
 		}
+		const accounts = list.find((s) => s.id === 'accounts'), there = accounts ? accounts.data.rows.filter((r) => r[1] === STATE.yes) : [];
+		if (there.length) {
+			const box = entity.facts.createDiv({ cls: 'bx-glass bos-block' });
+			box.createDiv({ text: 'Найден на сайтах: ' + there.length, cls: 'bos-block-title' });
+			const chips = box.createDiv({ cls: 'bos-nexts' });
+			for (const r of there.slice(0, 18)) link(chips, r[0], r[2], 'bos-next is-site');
+			if (there.length > 18) chips.createEl('button', { cls: 'bos-next is-all', text: 'Ещё ' + (there.length - 18) }).addEventListener('click', () => this.pickTab(entity, accounts.tab));
+		}
 		if (entity.tabs.has('trace')) {
-			const lead = entity.facts.createEl('button', { cls: 'bos-lead' });
+			const lead = entity.facts.createEl('button', { cls: 'bx-glass bos-lead' });
 			icon(lead, 'lucide-route');
 			const t = lead.createDiv();
 			t.createDiv({ text: 'Проследить деньги', cls: 'bos-lead-title' });
@@ -421,17 +472,19 @@ class OsintView extends ItemView {
 			}
 		}
 		if (seen.size) {
-			const box = entity.next.createDiv({ cls: 'bos-block' });
+			const box = entity.next.createDiv({ cls: 'bx-glass bos-block' });
 			box.createDiv({ text: 'Что проверить дальше', cls: 'bos-block-title' });
 			const chips = box.createDiv({ cls: 'bos-nexts' });
+			let shown = 0;
 			for (const [found, from] of seen) {
-				const f = detect(found), b = chips.createEl('button', { cls: 'bos-next', attr: { title: KINDS[f.type].label + ' · из раздела «' + from + '»' } });
+				const f = detect(found), b = chips.createEl('button', { cls: 'bos-next' + (shown++ >= 10 && !entity.allNext ? ' is-later' : ''), attr: { title: KINDS[f.type].label + ' · из раздела «' + from + '»' } });
 				icon(b, KINDS[f.type].icon, 'is-' + f.type);
 				b.createSpan({ text: trimmed(found, 30) });
 				b.addEventListener('click', () => this.lookup(found, entity));
 			}
+			if (seen.size > 10 && !entity.allNext) chips.createEl('button', { cls: 'bos-next is-all', text: 'Ещё ' + (seen.size - 10) }).addEventListener('click', () => { entity.allNext = true; this.drawSummary(entity); });
 		}
-		if (!flagged.length && !facts.length && !hero && !seen.size && entity.done < entity.total) { const w = entity.facts.createDiv({ cls: 'bos-wait' }); for (let i = 0; i < 3; i++) w.createDiv(); }
+		if (!flagged.length && !facts.length && !hero && !seen.size && entity.done < entity.total) { const w = entity.facts.createDiv({ cls: 'bx-glass bos-block' }).createDiv({ cls: 'bos-wait' }); for (let i = 0; i < 3; i++) w.createDiv(); }
 	}
 
 	// ---------- saving ----------

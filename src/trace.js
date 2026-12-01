@@ -219,13 +219,13 @@ const SVG = 'http://www.w3.org/2000/svg';
 
 function drawTrailPanel(parent, entity, view) {
 	const coin = coinOf(entity.value);
-	if (!TRACE_NETWORKS.has(coin)) { parent.createDiv({ text: 'Для сети ' + coin + ' цепочка пока не строится: нет открытого источника с отправителями и получателями.', cls: 'bos-card bos-note' }); return; }
+	if (!TRACE_NETWORKS.has(coin)) { parent.createDiv({ text: 'Для сети ' + coin + ' цепочка пока не строится: нет открытого источника с отправителями и получателями.', cls: 'bx-glass bos-note' }); return; }
 	const state = entity.trace || (entity.trace = { direction: 'out', asset: '', depth: 3, branches: 4, trail: null, pick: '' });
 	const panel = parent.createDiv({ cls: 'bos-trace' });
-	const bar = panel.createDiv({ cls: 'bos-trace-bar' });
+	const bar = panel.createDiv({ cls: 'bx-glass bos-trace-bar' });
 	const status = panel.createDiv({ cls: 'bos-trace-status', attr: { role: 'status' } });
-	const stage = panel.createDiv({ cls: 'bos-trace-stage' });
-	const detail = panel.createDiv({ cls: 'bos-trace-detail' });
+	const stage = panel.createDiv({ cls: 'bx-glass bos-trace-stage' });
+	const detail = panel.createDiv({ cls: 'bx-glass bos-trace-detail' });
 	panel.createDiv({ text: 'Это цепочка переводов, а не доказательство, что дальше пошли те же самые деньги: кошелёк смешивает всё, что на нём лежит, а внутри биржи след обрывается. Смотрится только последняя часть истории каждого кошелька.', cls: 'bos-muted bos-foot' });
 
 	const seg = (items, get_, set) => {
@@ -293,10 +293,10 @@ function drawTrailPanel(parent, entity, view) {
 			const line = svg.appendChild(document.createElementNS(SVG, 'path'));
 			line.setAttribute('d', back ? 'M' + (a.x + 12 + NODE_W / 2) + ' ' + (a.y + 12) + ' C ' + (a.x + NODE_W / 2) + ' ' + (a.y - 40) + ' ' + (x2 + NODE_W / 2) + ' ' + (b.y - 40) + ' ' + (x2 + NODE_W / 2) + ' ' + (b.y + 12) : 'M' + x1 + ' ' + y1 + ' C ' + (x1 + GAP_X / 2) + ' ' + y1 + ' ' + (x2 - GAP_X / 2) + ' ' + y2 + ' ' + x2 + ' ' + y2);
 			line.setAttribute('class', 'bos-edge' + (on ? ' is-on' : '') + (e.back ? ' is-back' : ''));
-			line.setAttribute('stroke-width', String(1.5 + Math.round(e.share * 5)));
+			line.setAttribute('stroke-width', String(1.5 + Math.round(e.share * 2)));
 			if (!back) {
 				const tag = canvas.createDiv({ cls: 'bos-edge-tag' + (on ? ' is-on' : '') });
-				tag.style.left = x2 - GAP_X + 8 + 'px'; tag.style.top = y2 - 19 + 'px'; tag.style.width = GAP_X - 16 + 'px';
+				tag.style.left = x2 - GAP_X + 8 + 'px'; tag.style.top = y2 - 36 + 'px'; tag.style.width = GAP_X - 16 + 'px';
 				tag.createDiv({ text: (incoming ? '← ' : '→ ') + (e.unknown && !e.sum ? 'сумма неизвестна' : units(e.sum, trail.asset.decimals, 4) + ' ' + trail.asset.symbol) });
 				tag.createDiv({ text: when(e.first).slice(0, 10) + (e.count > 1 ? ' · ×' + e.count : ''), cls: 'bos-edge-when' });
 			}
