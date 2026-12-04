@@ -345,3 +345,14 @@ test('import: junk and repeats go, people are split, shared things are found', (
   assert.ok(cards.length >= 4 && cards[0].links.length === 0 && cards.every((c) => Number.isFinite(c.x) && Number.isFinite(c.y)));
   assert.ok(!core.report('x', d.sections, 'now').includes('в порядке'));
 });
+
+test('import: lists in one cell are split, place spellings merge, the summary does not repeat the people', () => {
+  const report = ['=== Общая сводка ===', 'Телефон: 79102422697, 79107467317', 'Место рождения: г. воронеж, Rus г. воронеж, г воронеж, Rus воронеж, россия, воронеж',
+    '=== Записи по источникам ===', '=== А ===', 'Фамилия: Сныткин', 'Имя: Кирилл', 'Телефон: 79102422697', '=== Б ===', 'ФИО: Гриднева Елена', 'Телефон: 79107467317'].join('\n');
+  const d = core.sherlockToData(report);
+  assert.equal(d.people.length, 2);
+  const all = d.sections.flatMap((s) => s.rows);
+  assert.equal(all.filter((r) => /воронеж/i.test(r[1])).length, 1);
+  assert.equal(all.filter((r) => r[1] === '+79102422697').length, 1);
+  assert.ok(!d.sections.some((s) => s.title === 'Общая сводка'));
+});

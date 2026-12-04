@@ -2175,16 +2175,29 @@ const phoneKey = (s) => {
 const nameTokens = (s) => norm(s).split(/[\s-]+/).filter((t) => t.length > 1 && /\p{L}/u.test(t));
 const isFullName = (s) => nameTokens(s).length >= 2 && !/\d|@|https?:/.test(s) && String(s).length <= 80;
 
-// the same value written twice, a placeholder, an empty cell: gone. Rows keep their order
+const SPLIT_KEY = /телефон|phone|снилс|инн|e-?mail|почт|паспорт|водител|права|место|город|ник|логин|аккаунт|документ/i;
+const PLACE_KEY = /место|город/i;
+const cap = (s) => s.replace(/(^|[\s-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+// "Rus г. воронеж", "г воронеж" and "воронеж" are one place
+const placeOf = (s) => norm(String(s).replace(/(?<![\p{L}\d])(?:rus|russia|россия|рф|г|город)(?![\p{L}\d])/giu, ' ').replace(/[,.]+/g, ' '));
+
+// cells holding several values become a row each, placeholders and empty cells go, the same value written twice stays once
 function cleanRows(rows) {
 	const seen = new Set(), out = [];
 	for (const r of rows) {
-		const value = String(r[1] || '').replace(/\s+/g, ' ').trim();
-		if (!value || JUNK_VALUE.test(value) || JUNK_VALUE.test(String(r[0]).trim())) continue;
-		const id = norm(r[0]) + '\u0000' + (phoneKey(value) || norm(value));
-		if (seen.has(id)) continue;
-		seen.add(id);
-		out.push(row(String(r[0]).trim(), value, r[2], r[3]));
+		const key = String(r[0]).trim(), whole = String(r[1] || '').replace(/\s+/g, ' ').trim();
+		if (!whole || JUNK_VALUE.test(key)) continue;
+		const parts = SPLIT_KEY.test(key) && /[,;]/.test(whole) && !/^https?:/i.test(whole) ? whole.split(/\s*[,;]\s*/) : [whole];
+		for (const part of parts) {
+			let value = part.trim();
+			if (!value || JUNK_VALUE.test(value)) continue;
+			let id = phoneKey(value) && /телефон|phone/i.test(key) ? phoneKey(value) : norm(value);
+			if (PLACE_KEY.test(key)) { id = placeOf(value); if (!id) continue; value = cap(id); }
+			id = norm(key) + ' ' + id;
+			if (seen.has(id)) continue;
+			seen.add(id);
+			out.push(row(key, /телефон|phone/i.test(key) && phoneKey(value) ? '+' + phoneKey(value) : value, r[2], r[3]));
+		}
 	}
 	return out;
 }
@@ -2193,8 +2206,12 @@ function cleanRows(rows) {
 function identifiersOf(rows) {
 	const names = [], birth = [], ids = [];
 	const add = (kind, key, show) => { if (key && !ids.some((i) => i.kind === kind && i.key === key)) ids.push({ kind, key, show }); };
+	const part = (re) => (rows.find((r) => re.test(String(r[0]).trim())) || [])[1];
+	const joined = [part(/^фамилия$/i), part(/^имя$/i), part(/^отчество$/i)].filter(Boolean).join(' ');
+	if (isFullName(joined)) names.push(joined);
 	for (const [k, v, url] of rows) {
 		const key = String(k).trim();
+		if (/^(фамилия|имя|отчество)$/i.test(key)) continue;
 		if (NAME_KEY.test(key)) { if (isFullName(v)) names.push(v); continue; }
 		if (/рожд|birth/i.test(key)) { const d = /(\d{1,4})[.\-/](\d{1,2})[.\-/](\d{1,4})/.exec(v); if (d) birth.push(d.slice(1, 4).map((x) => x.padStart(2, '0')).sort().join('-')); continue; }
 		if (/^https?:\/\//i.test(url || v)) { try { const u = new URL(url || v); add('link', u.hostname.replace(/^www\./, '') + u.pathname.replace(/\/+$/, '').toLowerCase(), url || v); } catch (e) { /* not an address */ } continue; }
@@ -2256,7 +2273,6 @@ function organise(data) {
 	people.forEach((p, i) => {
 		for (const r of p.recs) for (const id of r.ids) { const k = id.kind + '\u0000' + id.key; if (!holders.has(k)) holders.set(k, { kind: id.kind, show: id.show, who: new Set(), at: new Set() }); holders.get(k).who.add(i); holders.get(k).at.add(r.title); }
 	});
-	for (const { p, r } of links) for (const id of r.ids) { const h = holders.get(id.kind + '\u0000' + id.key); if (h) h.who.add(people.indexOf(p)); }
 	const shared = [...holders.values()].filter((h) => h.who.size > 1);
 
 	out.people = people.map((p, i) => {
@@ -2270,7 +2286,11 @@ function organise(data) {
 		if (shared.length) out.sections.push({ title: 'Пересечения', source: 'отчёт', rows: shared.map((h) => row(KIND_LABEL[h.kind] || h.kind, h.show + ' — у: ' + [...h.who].map((i) => out.people[i].name).join(', '), undefined, 'warn')) });
 	}
 	for (const p of out.people) out.sections.push({ title: people.length > 1 || p.name ? p.name : 'Личность', source: 'источников: ' + p.sources.length, rows: p.rows.concat(p.sources.length ? [row('Источники', p.sources.join(', '))] : []) });
-	if (loose.length) { const m = mergedRows(loose); out.sections.push({ title: 'Без имени', source: 'источников: ' + m.sources.length, rows: m.rows }); }
+	if (loose.length) {
+		const have = new Set(out.people.flatMap((p) => p.rows.map((r) => norm(r[0]) + ' ' + norm(r[1]))));
+		const m = mergedRows(loose); m.rows = m.rows.filter((r) => !have.has(norm(r[0]) + ' ' + norm(r[1])));
+		if (m.rows.length) out.sections.push({ title: 'Без имени', source: 'источников: ' + m.sources.length, rows: m.rows });
+	}
 	return out;
 }
 
