@@ -2159,7 +2159,7 @@ const SEP = '|';
 
 // what each field is, by its name; a value must also look like what the name says
 const KEY = {
-	name: /^(фио|имя клиента|фио в оригинале|имя и фамилия|полное имя|владелец|абонент|name|full name)$/i,
+	name: /^(фио|имя клиента|фио в оригинале|фио на английском|новое фио|предыдущее имя|имя и фамилия|полное имя|абонент|name|full name)$/i,
 	birth: /^(день рождения|дата рождения|birth|birthday)$/i,
 	phone: /^(телефон|номер телефона|phone)$/i,
 	email: /^(e-?mail|почта)$/i,
@@ -2167,6 +2167,8 @@ const KEY = {
 	address: /^(адрес|адрес регистрации|контактный адрес|адрес проживания|адрес владельца)$/i,
 	user: /^(логин|имя пользователя|ник|username)$/i,
 };
+// logins, control phrases, timestamps, flight and shop details: not facts about a person
+const NOISE_KEY = /^(логин|пароль|.*контрольн.*|ip-?адрес|метка времени|дата (обновления|создания|изменения|импорта.*|добавления.*|последнего входа|последней активности|sms|смс)|время обновления|последний вход|id (пользователя|полиса)|код (пользователя|физического лица|школы)|.*хеш.*|vid|vk uid|pin-код|puk-код|версия приложения|часовой пояс|язык|широта|долгота|координата.*|геолокация.*|аватар|фотография|мета-роль|тип записи|источник создания.*|статус|номер рейса|дата рейса|код аэропорта.*|аэропорт.*|тип транспорта|перевозчик|(страна|город) (отправления|прибытия)|статус поездки|тип номера|информация( \d)?|как записано|источники?|период данных|основание|ссылка на этикетку|подтвержденный профиль|домен vk|криптопровайдер|количество (заказов|покупок|покупки|товаров|отзывов|клубов|сделок|поездок|бронирований)|сумма.*|всего (потрачено|заказов)|итоговая сумма|баланс|бонус.*|цена|стоимость|продукты|популярные.*|рейтинг|средний рейтинг|тип оплаты|дата (заказа|последнего заказа|последней покупки|отгрузки.*|добавления на склад)|примерная дата доставки|последний заказ|дата и время первого заказа|номер карты)$/i;
 const RELATION = /^(отец|мать|отчим|мачеха|супруг|супруга|жена|муж|брат|сестра|сын|дочь|ребенок|ребёнок|родитель|бабушка|дедушка|внук|внучка|опекун|родственник)$/i;
 const KIND_LABEL = { phone: 'Телефон', email: 'Email', address: 'Адрес', link: 'Профиль', user: 'Ник' };
 
@@ -2177,7 +2179,8 @@ const phoneKey = (s) => {
 	return d.length >= 11 && d.length <= 15 ? d : '';
 };
 const DATE = /(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{4})/;
-const dateKey = (s) => { const d = DATE.exec(s); return d ? d.slice(1, 4).map((x) => x.padStart(2, '0')).join('.') : ''; };
+// 01.01.YYYY and 01.01.1970 are what sources write when the date is not known
+const dateKey = (s) => { const d = DATE.exec(s); const k = d ? d.slice(1, 4).map((x) => x.padStart(2, '0')).join('.') : ''; return /^01\.01\./.test(k) ? '' : k; };
 const titled = (s) => (s === s.toUpperCase() ? s.toLowerCase() : s).replace(/(^|[\s-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
 
 // ---- names: Cyrillic and Latin spellings, slips of a letter and the endings of the two sexes are all the same person
@@ -2209,11 +2212,12 @@ const namesIn = (s) => String(s).split(/\s*;\s*/).map(splitName).filter((n) => i
 const SPLIT_KEY = /телефон|phone|снилс|инн|e-?mail|почт|паспорт|водител|место|город|ник|логин|документ/i;
 const PLACE_KEY = /^(место рождения|город|город рождения)$/i;
 const placeOf = (s) => norm(String(s).replace(/(?<![\p{L}\d])(?:rus|russia|россия|рф|г|город)(?![\p{L}\d])/giu, ' ').replace(/[,.]+/g, ' '));
+const addressId = (s) => norm(String(s).replace(/(?<![\p{L}\d])(?:г|ул|д|кв|дом|квартира|город|улица|обл|область|р-н|район|пр|просп|пер|рф|россия|rus)(?![\p{L}\d])\.?/giu, ' ').replace(/[^\p{L}\d]+/gu, ' '));
 function cleanRows(rows) {
 	const seen = new Set(), out = [];
 	for (const r of rows) {
 		const key = String(r[0]).trim(), whole = String(r[1] || '').replace(/\s+/g, ' ').trim();
-		if (!whole || JUNK_VALUE.test(key)) continue;
+		if (!whole || JUNK_VALUE.test(key) || NOISE_KEY.test(key)) continue;
 		const parts = SPLIT_KEY.test(key) && /[,;]/.test(whole) && !/^https?:/i.test(whole) && !KEY.address.test(key) ? whole.split(/\s*[,;]\s*/) : [whole];
 		for (const part of parts) {
 			let value = part.trim();
@@ -2221,6 +2225,7 @@ function cleanRows(rows) {
 			const phone = KEY.phone.test(key) ? phoneKey(value) : '';
 			let id = phone || norm(value);
 			if (PLACE_KEY.test(key)) { id = placeOf(value); if (!id) continue; value = titled(id); }
+			else if (KEY.address.test(key)) id = addressId(value);
 			id = norm(key) + SEP + id;
 			if (seen.has(id)) continue;
 			seen.add(id);
@@ -2260,7 +2265,10 @@ function splitPeople(records) {
 	const people = [];
 	for (const r of recs.filter((x) => x.names.length)) {
 		const born = r.birth.concat(r.names.map((n) => n.born).filter(Boolean));
-		const home = people.find((p) => p.names.some((n) => r.names.some((m) => sameName(n, m.name))) && !(p.birth.size && born.length && !born.some((b) => p.birth.has(b))));
+		const sameBirth = (p) => born.some((b) => p.birth.has(b));
+		// the same date of birth and a shared name word: a surname changed by marriage
+		const word = (p) => p.names.some((n) => r.names.some((m) => nameTokens(n).some((t) => t.length >= 4 && nameTokens(m.name).some((u) => sameWord(t, u)))));
+		const home = people.find((p) => p.names.some((n) => r.names.some((m) => sameName(n, m.name))) && !(p.birth.size && born.length && !sameBirth(p))) || people.find((p) => born.length && sameBirth(p) && word(p));
 		const p = home || people[people.push({ names: [], birth: new Set(), recs: [] }) - 1];
 		p.recs.push(r); p.names.push(...r.names.map((n) => n.name)); for (const b of born) p.birth.add(b);
 	}
@@ -2280,13 +2288,38 @@ function personName(p) {
 }
 
 const rank = (key) => { const i = ['phone', 'email', 'doc', 'address', 'user'].findIndex((k) => KEY[k].test(String(key).trim())); return i < 0 ? 9 : i; };
-const mergedRows = (recs) => ({ rows: cleanRows(recs.flatMap((r) => r.rows)).filter((r) => !KEY.name.test(r[0]) && !RELATION.test(r[0]) && !/^связь с лицом$/i.test(r[0])).map((r, i) => [r, i]).sort((a, b) => rank(a[0][0]) - rank(b[0][0]) || a[1] - b[1]).map((p) => p[0]), sources: [...new Set(recs.map((r) => r.title))] });
+const mergedRows = (recs) => ({ rows: cleanRows(recs.flatMap((r) => r.rows)).filter((r) => !KEY.name.test(r[0]) && !KEY.birth.test(r[0]) && !/^(имя|фамилия|отчество)$/i.test(r[0]) && !RELATION.test(r[0]) && !/^связь с лицом$/i.test(r[0])).map((r, i) => [r, i]).sort((a, b) => rank(a[0][0]) - rank(b[0][0]) || a[1] - b[1]).map((p) => p[0]), sources: [...new Set(recs.map((r) => r.title))] });
 const basisLabel = (s) => (/билет|рейс/i.test(s) ? 'поездки вместе' : /гостиниц|отел/i.test(s) ? 'одна гостиница' : /родств/i.test(s) ? 'родственная связь' : String(s).toLowerCase().replace(/^связь по /, 'общее: '));
 const viaOf = (title) => (/билет|рейс/i.test(title) ? 'поездки вместе' : /гостиниц|отел/i.test(title) ? 'одна гостиница' : /родств/i.test(title) ? 'родственная связь' : 'связь');
 
+// a record can speak of several people: the one it is about, the one a ticket is for, the one an insurance covers, the owner of a car
+const ROLES = [
+	[/получателя билета$/i, 'получатель билета'],
+	[/застрахованного лица$/i, 'застрахованное лицо'],
+	[/владельца( автомобиля)?$/i, 'владелец авто'],
+];
+const roleBase = (key) => (/^(фио|имя)/i.test(key) ? 'ФИО' : /паспорт/i.test(key) ? 'Паспорт' : /рожд/i.test(key) ? 'День рождения' : /^адрес/i.test(key) ? 'Адрес' : '');
+function expandRoles(records) {
+	const out = [];
+	records.forEach((rec, g) => {
+		const main = [], by = new Map();
+		for (const r of rec.rows) {
+			const role = ROLES.find(([re]) => re.test(String(r[0]).trim()));
+			if (!role) { main.push(r); continue; }
+			const base = roleBase(String(r[0]).trim());
+			if (!base) continue;
+			if (!by.has(role[1])) by.set(role[1], []);
+			by.get(role[1]).push(row(base, r[1], r[2], r[3]));
+		}
+		out.push({ title: rec.title, rows: main, group: g });
+		for (const [role, rows] of by) out.push({ title: rec.title, rows, group: g, role });
+	});
+	return out;
+}
+
 // the whole import: sections in, { sections, people, shared, relations } out
 function organise(data) {
-	const records = data.sections.map((s) => ({ title: s.title, rows: cleanRows(s.rows) })).filter((r) => r.rows.length);
+	const records = expandRoles(data.sections.map((s) => ({ title: s.title, rows: cleanRows(s.rows) }))).map((r) => Object.assign(r, { rows: cleanRows(r.rows) })).filter((r) => r.rows.length);
 	const { people, loose } = splitPeople(records);
 	const out = Object.assign({}, data, { sections: [], people: [], shared: [], relations: [], mainIndex: -1 });
 	if (!people.length) { out.sections = records.map((r) => ({ title: r.title, rows: r.rows })); return out; }
@@ -2305,6 +2338,7 @@ function organise(data) {
 		const a = people[i], b = people[j];
 		if (a.birth.size && b.birth.size && ![...a.birth].some((d) => b.birth.has(d)) && a.names.some((n) => b.names.some((m) => sameName(n, m)))) relate(i, j, 'то же ФИО, другая дата рождения');
 	}
+	for (const p of people.slice()) for (const r of p.recs.filter((x) => x.role)) { const owner = people.findIndex((q) => q.recs.some((x) => x.group === r.group && !x.role)); relate(owner, people.indexOf(p), r.role); }
 	const main = data.main ? at(data.main.name, data.main.born, true) : -1;
 	for (const l of data.linked || []) { const him = at(l.name, l.born, true); if (main >= 0) relate(main, him, basisLabel(l.basis)); }
 
@@ -2337,33 +2371,45 @@ function organise(data) {
 	return out;
 }
 
-// a real graph: the main person first, relatives and companions around, a link says who is who, what several people share hangs in the last row
+// a real graph: the main person under the subject, relatives and companions in rows by distance, a link says who is who,
+// what several people share hangs in the last row. People who nothing ties to anybody stay in the note only
 function peopleCards(data, when) {
-	const W = 340, GAP = 80, ROW = 110, people = data.people.slice(0, 40), n = people.length;
-	const rel = data.relations.filter((r) => r.a < n && r.b < n);
-	const rootAt = data.mainIndex >= 0 && data.mainIndex < n ? data.mainIndex : 0;
-	// the distance from the main person decides the row
+	const W = 340, GAP = 70, VGAP = 90, PER = 4, mid = (PER * (W + GAP) - GAP) / 2;
+	const tall = (text, w) => Math.min(900, 48 + String(text).split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / Math.max(10, (w - 30) / 7.5))), 0) * 21);
+	const tied = new Set(data.relations.flatMap((r) => [r.a, r.b]).concat(data.shared.flatMap((h) => h.who)));
+	const keep = data.people.map((p, i) => (p.main || tied.has(i) || p.rows.length >= 4 ? i : -1)).filter((i) => i >= 0).slice(0, 36);
+	const local = new Map(keep.map((g, k) => [g, k])), people = keep.map((g) => data.people[g]), n = people.length;
+	const rel = data.relations.filter((r) => local.has(r.a) && local.has(r.b)).map((r) => ({ a: local.get(r.a), b: local.get(r.b), label: r.label }));
+	const rootAt = local.has(data.mainIndex) ? local.get(data.mainIndex) : 0;
 	const depth = Array(n).fill(-1); depth[rootAt] = 0;
 	for (let q = [rootAt]; q.length;) { const i = q.shift(); for (const r of rel) { const j = r.a === i ? r.b : r.b === i ? r.a : -1; if (j >= 0 && depth[j] < 0) { depth[j] = depth[i] + 1; q.push(j); } } }
 	const far = Math.max(0, ...depth) + 1;
 	for (let i = 0; i < n; i++) if (depth[i] < 0) depth[i] = far;
-	const rows = []; for (let i = 0; i < n; i++) (rows[depth[i]] = rows[depth[i]] || []).push(i);
 	const text = (p) => '## ' + titled(p.name) + (p.main ? ' · основная' : '') + (p.born ? '\n\n' + p.born : '') + (p.rows.length ? '\n\n' + p.rows.slice(0, 12).map((r) => '- ' + r[0] + ': ' + code(r[1])).join('\n') : '\n\nтолько упоминается в отчёте') + (p.rows.length > 12 ? '\n\nЕщё полей: ' + (p.rows.length - 12) : '');
-	const high = (i) => 90 + (people[i].born ? 40 : 0) + Math.max(1, Math.min(12, people[i].rows.length)) * 26;
-	const widest = Math.max(1, ...rows.filter(Boolean).map((r) => r.length));
-	const cards = [{ text: '## ' + code(data.subject).slice(1, -1) + '\n\n' + data.kind + ' · ' + when + '\n\nЛичностей: ' + n, w: 300, x: 0, y: 0, color: '#c98b59', links: [] }];
-	const index = new Map(); let y = 190;
-	for (const list of rows.filter(Boolean)) {
-		list.forEach((i, k) => { index.set(i, cards.length); cards.push({ text: text(people[i]), w: W, x: Math.round(k * (W + GAP) + (widest - list.length) * (W + GAP) / 2), y, color: people[i].main ? '#c98b59' : people[i].stub ? '#6b6b6b' : '', links: [] }); });
-		y += Math.max(...list.map(high)) + ROW;
+	const cards = [{ text: '## ' + code(data.subject).slice(1, -1) + '\n\n' + data.kind + ' · ' + when + '\n\nЛичностей в отчёте: ' + data.people.length, w: 300, x: Math.round(mid - 150), y: 0, color: '#c98b59', links: [] }];
+	const index = new Map(), xs = new Map(); let y = tall(cards[0].text, 300) + VGAP;
+	for (let d = 0; d <= far; d++) {
+		let list = people.map((_, i) => i).filter((i) => depth[i] === d);
+		if (!list.length) continue;
+		// neighbours already placed pull a person under them, so lines stay short
+		const pull = (i) => { const near = rel.map((r) => (r.a === i ? r.b : r.b === i ? r.a : -1)).filter((j) => xs.has(j)); return near.length ? near.reduce((s, j) => s + xs.get(j), 0) / near.length : Infinity; };
+		list = list.map((i) => [i, pull(i)]).sort((a, b) => a[1] - b[1] || a[0] - b[0]).map((p) => p[0]);
+		for (let from = 0; from < list.length; from += PER) {
+			const line = list.slice(from, from + PER);
+			line.forEach((i, k) => {
+				const x = Math.round(mid - W / 2 + (k - (line.length - 1) / 2) * (W + GAP));
+				xs.set(i, x + W / 2); index.set(i, cards.length);
+				cards.push({ text: text(people[i]), w: W, x, y, color: people[i].main ? '#c98b59' : people[i].stub ? '#6b6b6b' : '', links: [] });
+			});
+			y += Math.max(...line.map((i) => tall(text(people[i]), W))) + VGAP;
+		}
 	}
-	cards[0].x = Math.round((widest * (W + GAP) - GAP) / 2 - 150);
 	cards[index.get(rootAt)].links.push({ from: 0 });
 	for (const r of rel) cards[index.get(r.b)].links.push({ from: index.get(r.a), label: r.label || '' });
 	for (let i = 0; i < n; i++) if (i !== rootAt && !rel.some((r) => r.a === i || r.b === i)) cards[index.get(i)].links.push({ from: 0 });
-	data.shared.filter((h) => h.who.every((i) => i < n)).slice(0, 30).forEach((h, k) => {
-		const mid = h.who.reduce((s, i) => s + cards[index.get(i)].x + W / 2, 0) / h.who.length;
-		cards.push({ text: '**Общее: ' + h.label + '**\n\n' + code(h.show), w: 280, x: Math.round(mid - 140), y: y + (k % 3) * 110, color: '#d6b43c', links: h.who.map((i) => ({ from: index.get(i) })) });
+	data.shared.map((h) => ({ h, who: h.who.filter((g) => local.has(g)).map((g) => local.get(g)) })).filter((x) => x.who.length > 1).slice(0, 24).forEach(({ h, who }, k) => {
+		const at = who.reduce((s, i) => s + xs.get(i), 0) / who.length;
+		cards.push({ text: '**Общее: ' + h.label + '**\n\n' + code(h.show), w: 280, x: Math.round(at - 140), y: y + Math.floor(k / 3) * 130, color: '#d6b43c', links: who.map((i) => ({ from: index.get(i) })) });
 	});
 	return cards.slice(0, 200);
 }
@@ -2468,8 +2514,11 @@ function sherlockToData(text) {
 	if (recStart >= 0) {
 		for (let i = recStart + 1; i < raw.length; i++) {
 			const sec = raw[i];
-			const r = sectionRows(sec.lines);
-			if (r.length) result.sections.push({ title: sec.title, rows: r });
+			// one section holds many records, a blank line apart; each is about its own person
+			let block = [];
+			const flush = () => { const r = sectionRows(block); if (r.length) result.sections.push({ title: sec.title, rows: r }); block = []; };
+			for (const line of sec.lines) { if (line.trim()) block.push(line); else flush(); }
+			flush();
 		}
 	}
 
@@ -4112,4 +4161,4 @@ class OsintPlugin extends Plugin {
 }
 
 module.exports = OsintPlugin;
-module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, MoneyTrail, flowsOf, assetsOf, chainRows, trailLayout, trailCards, utxoLedger, tonLedger, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, sherlockToData, organise, peopleCards, cleanRows, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };
+module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, MoneyTrail, flowsOf, assetsOf, chainRows, trailLayout, trailCards, utxoLedger, tonLedger, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, sherlockToData, expandRoles, identifiersOf, organise, peopleCards, cleanRows, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };

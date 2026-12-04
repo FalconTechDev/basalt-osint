@@ -371,3 +371,15 @@ test('import: documents are named, relatives are linked, a name broken by a spac
   const cards = core.peopleCards(d, 'now');
   assert.ok(cards.some((c) => c.links.some((l) => l.label === 'отец')));
 });
+
+test('import: records of one section are told apart, a ticket for somebody else is a link, logins are dropped', () => {
+  const report = ['=== Записи по источникам ===', '=== Билеты ===',
+    'Источник записи: a', 'ФИО: Иванов Иван Иванович', 'Телефон: 79001112233', 'Логин: ivan77', 'Время контрольного слова: 12:00', 'ФИО получателя билета: Иванова Мария Петровна', 'Паспорт получателя билета: 4211690790', '',
+    'Источник записи: b', 'ФИО: Петров Пётр Петрович', 'Телефон: 79004445566'].join('\n');
+  const d = core.sherlockToData(report);
+  const ivan = d.people.find((p) => /Иванов Иван/.test(p.name)), petrov = d.people.find((p) => /Петров/.test(p.name)), maria = d.people.find((p) => /Мария/.test(p.name));
+  assert.ok(ivan && petrov && maria);
+  assert.ok(!ivan.rows.some((r) => /ivan77|12:00/.test(r[1])) && ivan.rows.every((r) => r[1] !== '+79004445566'));
+  assert.ok(maria.rows.some((r) => r[0] === 'Паспорт'));
+  assert.ok(d.relations.some((r) => r.label === 'получатель билета'));
+});

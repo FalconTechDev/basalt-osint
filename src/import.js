@@ -98,8 +98,11 @@ function sherlockToData(text) {
 	if (recStart >= 0) {
 		for (let i = recStart + 1; i < raw.length; i++) {
 			const sec = raw[i];
-			const r = sectionRows(sec.lines);
-			if (r.length) result.sections.push({ title: sec.title, rows: r });
+			// one section holds many records, a blank line apart; each is about its own person
+			let block = [];
+			const flush = () => { const r = sectionRows(block); if (r.length) result.sections.push({ title: sec.title, rows: r }); block = []; };
+			for (const line of sec.lines) { if (line.trim()) block.push(line); else flush(); }
+			flush();
 		}
 	}
 
