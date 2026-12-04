@@ -324,3 +324,24 @@ test('the network coin is offered before any token', () => {
   const list = [mv('a', 1, 1, false, '', spam), mv('b', 1, 2, false, '', spam), mv('c', 1, 3)];
   assert.deepEqual(core.assetsOf(list, 'out').map((a) => a.symbol), ['COIN', 'SPAM']);
 });
+
+test('import: junk and repeats go, people are split, shared things are found', () => {
+  const report = [
+    '=== Общая сводка ===', 'Телефон: +7 900 111-22-33', 'Вид: телефон',
+    '=== Записи по источникам ===',
+    '=== Источник A ===', 'ФИО: Иванов Иван Иванович', 'Телефон: +79001112233', 'Email: ivan@example.com', 'Адрес: нет данных', 'Город: —', 'Дата рождения: 01.02.1990',
+    '=== Источник B ===', 'Имя: Иванов Иван', 'Телефон: 8 900 111-22-33', 'Email: IVAN@example.com', 'Адрес: Москва, ул. Ленина, 1',
+    '=== Источник C ===', 'ФИО: Петрова Анна', 'Телефон: +79001112233', 'Адрес: Москва, ул. Ленина, 1',
+  ].join('\n');
+  const d = core.sherlockToData(report);
+  assert.equal(d.people.length, 2);
+  const ivan = d.people.find((p) => /Иванов/.test(p.name));
+  assert.equal(ivan.rows.filter((r) => r[0] === 'Телефон').length, 1);
+  assert.equal(ivan.rows.filter((r) => /example\.com/i.test(r[1])).length, 1);
+  assert.ok(!ivan.rows.some((r) => /нет данных|^—$/.test(r[1])));
+  assert.deepEqual(d.shared.map((s) => s.kind).sort(), ['address', 'phone']);
+  assert.ok(d.sections.some((s) => s.title === 'Пересечения'));
+  const cards = core.peopleCards(d, 'now');
+  assert.ok(cards.length >= 4 && cards[0].links.length === 0 && cards.every((c) => Number.isFinite(c.x) && Number.isFinite(c.y)));
+  assert.ok(!core.report('x', d.sections, 'now').includes('в порядке'));
+});

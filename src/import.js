@@ -31,7 +31,7 @@ function sectionRows(lines) {
 		const val = line.slice(ci + 2).trim();
 		if (!val || SKIP_KEYS.has(key.toLowerCase())) continue;
 		const isLink = /^https?:\/\//i.test(val);
-		rows.push(row(key, val, isLink ? val : '', 'ok'));
+		rows.push(row(key, val, isLink ? val : ''));
 	}
 	return rows;
 }
@@ -42,7 +42,7 @@ function parseSocials(lines) {
 	let platform = '', name = '', link = '';
 	const flush = () => {
 		if (platform || name || link) {
-			rows.push(row(platform || 'Профиль', name || link, link, 'ok'));
+			rows.push(row(platform || 'Профиль', name || link, link));
 			platform = ''; name = ''; link = '';
 		}
 	};
@@ -109,7 +109,7 @@ function sherlockToData(text) {
 		if (first) result.subject = first[1];
 	}
 
-	return result.sections.length ? result : null;
+	return result.sections.length ? organise(result) : null;
 }
 
 // ---------------------------------------------------------------- Sherlock bot modal

@@ -58,7 +58,7 @@ function drawRows(body, rows, view) {
 		line.createDiv({ text: name === last ? '' : name, cls: 'bos-k' });
 		const cell = line.createDiv({ cls: 'bos-cell' });
 		const left = cell.createDiv({ cls: 'bos-cell-value' });
-		if (level) left.createSpan({ cls: 'bos-dot', attr: { 'aria-label': LEVEL_WORD[level] } });
+		if (level) left.createSpan({ cls: 'bos-dot', attr: LEVEL_WORD[level] ? { 'aria-label': LEVEL_WORD[level] } : {} });
 		value(left, text);
 		const side = cell.createDiv({ cls: 'bos-cell-side' });
 		// what the row is about may be a part of its text: a counterparty, an operation

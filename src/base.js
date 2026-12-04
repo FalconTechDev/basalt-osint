@@ -60,7 +60,7 @@ const reverseName = (ip) => reverseNibbles(ip) + (ip.includes(':') ? '.ip6.arpa'
 const row = (name, value, link, level) => [name, String(value), link || undefined, level || undefined];
 const STATE = { yes: 'есть', no: 'нет', unknown: 'неизвестно' };
 const enc = encodeURIComponent;
-const LEVEL_WORD = { ok: 'в порядке', warn: 'внимание', bad: 'проблема' };
+const LEVEL_WORD = { warn: 'внимание', bad: 'проблема' };
 
 // everything that came from outside goes into code spans: a record must not turn into a link, an image or markup
 const code = (s) => '`' + (String(s).replace(/[`\r\n|]+/g, ' ').slice(0, 600) || ' ') + '`';
@@ -70,7 +70,7 @@ function sectionMarkdown(s, heading) {
 	const out = [heading + ' ' + s.title, '', 'Источник: ' + s.source, ''];
 	if (s.error) out.push('Не получено: ' + code(s.error));
 	else if (!s.rows.length) out.push('Ничего не найдено.');
-	else for (const [name, value, link, level] of s.rows) out.push('- ' + (level ? '[' + LEVEL_WORD[level] + '] ' : '') + name + ': ' + code(value) + (safeLink(link) && value !== STATE.no ? ' — <' + link + '>' : ''));
+	else for (const [name, value, link, level] of s.rows) out.push('- ' + (LEVEL_WORD[level] ? '[' + LEVEL_WORD[level] + '] ' : '') + name + ': ' + code(value) + (safeLink(link) && value !== STATE.no ? ' — <' + link + '>' : ''));
 	return out.join('\n');
 }
 function report(subject, sections, when) {

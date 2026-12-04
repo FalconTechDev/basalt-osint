@@ -35,12 +35,13 @@ async function deliver(app, dest, data) {
 			await app.vault.create(path, '{}');
 			fresh = true;
 		} else if (!(await app.vault.adapter.exists(path))) throw new Error('доска «' + path + '» не найдена');
-		const cards = boardCards(data.subject, data.kind, data.sections, when, dest.single);
+		const graph = !dest.single && data.people && data.people.length > 1;
+		const cards = graph ? peopleCards(data, when) : boardCards(data.subject, data.kind, data.sections, when, dest.single);
 		if (data.picture && !dest.single && dest.picture !== false) {
 			const img = await pictureData(data.picture).catch(() => null);
 			if (img) Object.assign(cards[0], { img, ratio: 1 });
 		}
-		await window.__bsBoard.append(path, cards, { attach: !fresh && dest.attach, attachTo: !fresh ? dest.attachTo : null, reveal: dest.open, back: dest.back });
+		await window.__bsBoard.append(path, cards, { layout: graph ? 'free' : undefined, attach: !fresh && dest.attach, attachTo: !fresh ? dest.attachTo : null, reveal: dest.open, back: dest.back });
 		return path;
 	}
 	let path = dest.target;
