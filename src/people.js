@@ -13,8 +13,8 @@ const KEY = {
 	address: /^(адрес|адрес регистрации|контактный адрес|адрес проживания|адрес владельца)$/i,
 	user: /^(логин|имя пользователя|ник|username)$/i,
 };
-// logins, control phrases, timestamps, flight and shop details: not facts about a person
-const NOISE_KEY = /^(логин|пароль|.*контрольн.*|ip-?адрес|метка времени|дата (обновления|создания|изменения|импорта.*|добавления.*|последнего входа|последней активности|sms|смс)|время обновления|последний вход|id (пользователя|полиса)|код (пользователя|физического лица|школы)|.*хеш.*|vid|vk uid|pin-код|puk-код|версия приложения|часовой пояс|язык|широта|долгота|координата.*|геолокация.*|аватар|фотография|мета-роль|тип записи|источник создания.*|статус|номер рейса|дата рейса|код аэропорта.*|аэропорт.*|тип транспорта|перевозчик|(страна|город) (отправления|прибытия)|статус поездки|тип номера|информация( \d)?|как записано|источники?|период данных|основание|ссылка на этикетку|подтвержденный профиль|домен vk|криптопровайдер|количество (заказов|покупок|покупки|товаров|отзывов|клубов|сделок|поездок|бронирований)|сумма.*|всего (потрачено|заказов)|итоговая сумма|баланс|бонус.*|цена|стоимость|продукты|популярные.*|рейтинг|средний рейтинг|тип оплаты|дата (заказа|последнего заказа|последней покупки|отгрузки.*|добавления на склад)|примерная дата доставки|последний заказ|дата и время первого заказа|номер карты)$/i;
+// only what can be used: who, how to reach, documents with who issued them and when, where they live
+const ALLOW_KEY = /^(телефон|e-?mail|почта|паспорт|загранпаспорт|дата выдачи паспорта|кем выдан паспорт|орган, выдавший паспорт|код подразделения|срок действия паспорта|снилс|инн|водительское удостоверение|дата выдачи (ву|водительского удостоверения)|категории ву|орган, выдавший ву|подразделение гибдд|дата окончания (ву|действия ву)|адрес|адрес регистрации|контактный адрес|справочный адрес|полный адрес|адрес владельца|место рождения|гражданство|гос ?номер|vin( номер)?|модель тс|марка и модель|ссылка( на vk| vk.*)?|telegram id|max id|платформа|имя или id профиля|годы проживания|дата прописки)$/i;
 const RELATION = /^(отец|мать|отчим|мачеха|супруг|супруга|жена|муж|брат|сестра|сын|дочь|ребенок|ребёнок|родитель|бабушка|дедушка|внук|внучка|опекун|родственник)$/i;
 const KIND_LABEL = { phone: 'Телефон', email: 'Email', address: 'Адрес', link: 'Профиль', user: 'Ник' };
 
@@ -59,11 +59,12 @@ const SPLIT_KEY = /телефон|phone|снилс|инн|e-?mail|почт|па�
 const PLACE_KEY = /^(место рождения|город|город рождения)$/i;
 const placeOf = (s) => norm(String(s).replace(/(?<![\p{L}\d])(?:rus|russia|россия|рф|г|город)(?![\p{L}\d])/giu, ' ').replace(/[,.]+/g, ' '));
 const addressId = (s) => norm(String(s).replace(/(?<![\p{L}\d])(?:г|ул|д|кв|дом|квартира|город|улица|обл|область|р-н|район|пр|просп|пер|рф|россия|rus)(?![\p{L}\d])\.?/giu, ' ').replace(/[^\p{L}\d]+/gu, ' '));
+const keepKey = (key) => ALLOW_KEY.test(key) || KEY.name.test(key) || KEY.birth.test(key) || RELATION.test(key) || /^(связь с лицом|фамилия|имя|отчество)$/i.test(key) || ROLES.some(([re]) => re.test(key));
 function cleanRows(rows) {
 	const seen = new Set(), out = [];
 	for (const r of rows) {
 		const key = String(r[0]).trim(), whole = String(r[1] || '').replace(/\s+/g, ' ').trim();
-		if (!whole || JUNK_VALUE.test(key) || NOISE_KEY.test(key)) continue;
+		if (!whole || JUNK_VALUE.test(key) || !keepKey(key)) continue;
 		const parts = SPLIT_KEY.test(key) && /[,;]/.test(whole) && !/^https?:/i.test(whole) && !KEY.address.test(key) ? whole.split(/\s*[,;]\s*/) : [whole];
 		for (const part of parts) {
 			let value = part.trim();
@@ -72,10 +73,11 @@ function cleanRows(rows) {
 			let id = phone || norm(value);
 			if (PLACE_KEY.test(key)) { id = placeOf(value); if (!id) continue; value = titled(id); }
 			else if (KEY.address.test(key)) id = addressId(value);
+			if (KEY.doc.test(key)) { const num = /\d[\d\s]{4,}\d/.exec(value); if (num) id = num[0].replace(/\s/g, ''); }
 			id = norm(key) + SEP + id;
-			if (seen.has(id)) continue;
+			if (seen.has(id)) { const at = out.findIndex((o) => o.id === id); if (at >= 0 && value.length > out[at][1].length && KEY.doc.test(key)) out[at][1] = value; continue; }
 			seen.add(id);
-			out.push(row(key, phone ? '+' + phone : value, r[2], r[3]));
+			const made = row(key, phone ? '+' + phone : value, r[2], r[3]); made.id = id; out.push(made);
 		}
 	}
 	return out;
@@ -98,7 +100,7 @@ function identifiersOf(rows) {
 		if (/^https?:\/\//i.test(url || value)) { try { const u = new URL(url || value); add('link', u.hostname.replace(/^www\./, '') + u.pathname.replace(/\/+$/, '').toLowerCase(), url || value); } catch (e) { /* not an address */ } continue; }
 		if (KEY.email.test(key)) { const em = /[^\s@<>()"',;]+@[^\s@]+\.[^\s@.]{2,}/.exec(value); if (em) add('email', em[0].toLowerCase(), em[0].toLowerCase()); continue; }
 		if (KEY.phone.test(key)) { const p = phoneKey(value); if (p) add('phone', p, '+' + p); continue; }
-		if (KEY.doc.test(key)) { const d = value.replace(/\s/g, ''); if (/\d{6,}/.test(d)) add('doc', key.toLowerCase() + ':' + d, value, titled(key.toLowerCase()).replace(/^Снилс$/, 'СНИЛС').replace(/^Инн$/, 'ИНН')); continue; }
+		if (KEY.doc.test(key)) { const num = /\d[\d\s]{4,}\d/.exec(value), d = num ? num[0].replace(/\s/g, '') : ''; if (d.length >= 6) add('doc', key.toLowerCase() + ':' + d, value, titled(key.toLowerCase()).replace(/^Снилс$/, 'СНИЛС').replace(/^Инн$/, 'ИНН')); continue; }
 		if (KEY.address.test(key)) { const a = norm(value); if (a.length >= 8 && /\p{L}{3}/u.test(a) && !DATE.test(value)) add('address', a, value); continue; }
 		if (KEY.user.test(key)) add('user', norm(key + ' ' + value), value);
 	}
@@ -145,6 +147,18 @@ const ROLES = [
 	[/владельца( автомобиля)?$/i, 'владелец авто'],
 ];
 const roleBase = (key) => (/^(фио|имя)/i.test(key) ? 'ФИО' : /паспорт/i.test(key) ? 'Паспорт' : /рожд/i.test(key) ? 'День рождения' : /^адрес/i.test(key) ? 'Адрес' : '');
+function foldDocs(rows) {
+	const list = rows.slice(), take = (re) => { const i = list.findIndex((r) => re.test(String(r[0]).trim())); return i < 0 ? '' : list.splice(i, 1)[0][1]; };
+	const fold = (key, details) => {
+		const hits = list.filter((r) => String(r[0]).trim().toLowerCase() === key);
+		if (hits.length !== 1) return;
+		const extra = details.map(([re, label]) => { const v = take(re); return v ? label + v : ''; }).filter(Boolean);
+		if (extra.length) hits[0] = list[list.indexOf(hits[0])] = row(hits[0][0], hits[0][1] + ' · ' + extra.join(' · '), hits[0][2], hits[0][3]);
+	};
+	fold('паспорт', [[/^дата выдачи паспорта$/i, 'выдан '], [/^(кем выдан паспорт|орган, выдавший паспорт)$/i, ''], [/^код подразделения$/i, 'код '], [/^срок действия паспорта$/i, 'до ']]);
+	fold('водительское удостоверение', [[/^дата выдачи (ву|водительского удостоверения)$/i, 'выдано '], [/^(орган, выдавший ву|подразделение гибдд)$/i, ''], [/^категории ву$/i, 'категории '], [/^дата окончания (ву|действия ву)$/i, 'до ']]);
+	return list;
+}
 function expandRoles(records) {
 	const out = [];
 	records.forEach((rec, g) => {
@@ -165,7 +179,7 @@ function expandRoles(records) {
 
 // the whole import: sections in, { sections, people, shared, relations } out
 function organise(data) {
-	const records = expandRoles(data.sections.map((s) => ({ title: s.title, rows: cleanRows(s.rows) }))).map((r) => Object.assign(r, { rows: cleanRows(r.rows) })).filter((r) => r.rows.length);
+	const records = expandRoles(data.sections.map((s) => ({ title: s.title, rows: foldDocs(cleanRows(s.rows)) }))).map((r) => Object.assign(r, { rows: cleanRows(r.rows) })).filter((r) => r.rows.length);
 	const { people, loose } = splitPeople(records);
 	const out = Object.assign({}, data, { sections: [], people: [], shared: [], relations: [], mainIndex: -1 });
 	if (!people.length) { out.sections = records.map((r) => ({ title: r.title, rows: r.rows })); return out; }
@@ -194,9 +208,13 @@ function organise(data) {
 	});
 	const shared = [...holders.values()].filter((h) => h.who.size > 1);
 
+	const others = (i, r) => {
+		const id = identifiersOf([r]).ids[0], h = id && holders.get(id.kind + SEP + id.key);
+		return h && h.who.size > 1 ? [...h.who].filter((j) => j !== i).map((j) => personName(people[j])) : [];
+	};
 	out.people = people.map((p, i) => {
 		const m = mergedRows(p.recs);
-		return { name: personName(p), born: [...p.birth][0] || '', stub: !!p.stub, main: i === main, rows: m.rows, sources: m.sources };
+		return { name: personName(p), born: [...p.birth][0] || '', stub: !!p.stub, main: i === main, rows: m.rows.map((r) => { const w = others(i, r); return w.length ? row(r[0], r[1] + ' · также у: ' + w.join(', '), r[2], r[3]) : r; }), sources: m.sources };
 	});
 	out.shared = shared.map((h) => ({ kind: h.kind, show: h.show, label: h.label, who: [...h.who] }));
 	out.relations = relations;
@@ -231,7 +249,8 @@ function peopleCards(data, when) {
 	for (let q = [rootAt]; q.length;) { const i = q.shift(); for (const r of rel) { const j = r.a === i ? r.b : r.b === i ? r.a : -1; if (j >= 0 && depth[j] < 0) { depth[j] = depth[i] + 1; q.push(j); } } }
 	const far = Math.max(0, ...depth) + 1;
 	for (let i = 0; i < n; i++) if (depth[i] < 0) depth[i] = far;
-	const text = (p) => '## ' + titled(p.name) + (p.main ? ' · основная' : '') + (p.born ? '\n\n' + p.born : '') + (p.rows.length ? '\n\n' + p.rows.slice(0, 12).map((r) => '- ' + r[0] + ': ' + code(r[1])).join('\n') : '\n\nтолько упоминается в отчёте') + (p.rows.length > 12 ? '\n\nЕщё полей: ' + (p.rows.length - 12) : '');
+	const brief = (p) => { let a = 0; const list = p.rows.filter((r) => !(KEY.address.test(r[0]) && ++a > 4)); return list.concat(a > 4 ? [['Ещё адресов', String(a - 4)]] : []); };
+	const text = (p) => '## ' + titled(p.name) + (p.main ? ' · основная' : '') + (p.born ? '\n\n' + p.born : '') + (p.rows.length ? '\n\n' + brief(p).slice(0, 24).map((r) => '- ' + r[0] + ': ' + code(r[1])).join('\n') : '\n\nтолько упоминается в отчёте');
 	const cards = [{ text: '## ' + code(data.subject).slice(1, -1) + '\n\n' + data.kind + ' · ' + when + '\n\nЛичностей в отчёте: ' + data.people.length, w: 300, x: Math.round(mid - 150), y: 0, color: '#c98b59', links: [] }];
 	const index = new Map(), xs = new Map(); let y = tall(cards[0].text, 300) + VGAP;
 	for (let d = 0; d <= far; d++) {
