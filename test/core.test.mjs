@@ -356,3 +356,18 @@ test('import: lists in one cell are split, place spellings merge, the summary do
   assert.equal(all.filter((r) => r[1] === '+79102422697').length, 1);
   assert.ok(!d.sections.some((s) => s.title === 'Общая сводка'));
 });
+
+test('import: documents are named, relatives are linked, a name broken by a space or written in Latin is the same person', () => {
+  const report = ['=== Личности (1) ===', 'Иванов Иван Иванович 01.02.1990, 36 лет | Основная личность | Упоминаний: 3',
+    '=== Записи по источникам ===', '=== А ===', 'ФИО: Иванов Иван Иванович', 'День рождения: 01.02.1990', 'Паспорт: 2017070951', 'СНИЛС: 16614218758', 'Адрес регистрации: г. Москва, ул. Ленина, 1',
+    '=== Б ===', 'ФИО: Ivan Iva Nov', 'Телефон: 79001112233', 'Дата регистрации: 29.05.2020', 'Страна выдачи документа: Россия',
+    '=== Родственные связи 2026 ===', 'ФИО: Иванов Иван Иванович', 'Отец: Иванов Пётр Сергеевич', 'Мать: Иванова Мария Сергеевна'].join('\n');
+  const d = core.sherlockToData(report);
+  assert.equal(d.people.filter((p) => !p.stub).length, 1);
+  const rows = d.people[0].rows;
+  assert.ok(rows.some((r) => r[0] === 'Паспорт') && rows.some((r) => r[0] === 'СНИЛС'));
+  assert.ok(!rows.some((r) => r[0] === 'Адрес' && /\d\d\.\d\d\.\d{4}/.test(r[1])));
+  assert.deepEqual(d.relations.map((r) => r.label).sort(), ['мать', 'отец']);
+  const cards = core.peopleCards(d, 'now');
+  assert.ok(cards.some((c) => c.links.some((l) => l.label === 'отец')));
+});

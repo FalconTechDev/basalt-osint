@@ -24,7 +24,7 @@ const SKIP_KEYS = new Set(['источник записи', 'вид', 'выгр�
 function sectionRows(lines) {
 	const rows = [];
 	for (const line of lines) {
-		if (!line.trim()) continue;
+		if (!line.trim() || /^\s{2,}/.test(line)) continue;
 		const ci = line.indexOf(': ');
 		if (ci < 1) continue;
 		const key = line.slice(0, ci).trim();
@@ -101,6 +101,15 @@ function sherlockToData(text) {
 			const r = sectionRows(sec.lines);
 			if (r.length) result.sections.push({ title: sec.title, rows: r });
 		}
+	}
+
+	// the main person and those the report links to him, with the ground of the link
+	const persons = raw.find((x) => /^Личности/.test(x.title));
+	if (persons) for (const line of persons.lines) { const m = /^(.+?)\s*\|\s*Основная личность/i.exec(line); if (m) { result.main = splitName(m[1]); break; } }
+	const linked = raw.find((x) => /^Связанные лица/.test(x.title));
+	if (linked) {
+		result.linked = [];
+		for (const line of linked.lines) { const m = /^(\S.*?)\s*\|\s*(.+?)\s*\|\s*Упоминаний/.exec(line); if (m) { const n = splitName(m[1]); if (isFullName(n.name)) result.linked.push({ name: n.name, born: n.born, basis: m[2] }); } }
 	}
 
 	if (!result.subject && result.sections.length) {
