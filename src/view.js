@@ -7,7 +7,7 @@ const TABS = {
 	ip: [['place', 'Где и чьё', ['geo', 'ptr', 'net', 'routing']], ['surface', 'Порты и соседи', ['ports', 'epss', 'neighbours']], ['rep', 'Репутация', ['bl', 'tor']]],
 	email: [['main', 'Почта и утечки', ['maildomain', 'breaches']], ['who', 'Профили', ['gravatar', 'ghmail']]],
 	user: [['acc', 'Аккаунты', ['accounts', 'byhand']], ['prof', 'Профили', ['ghuser', 'keybase', 'sshkeys']]],
-	crypto: [['wallet', 'Кошелёк', ['wallet', 'account']], ['trace', 'Цепочка денег', []], ['peers', 'С кем переводы', ['peers', 'linked']], ['ops', 'Операции', ['history']], ['assets', 'Подарки и токены', ['nfts', 'tokens', 'btc']]],
+	crypto: [['wallet', 'Кошелёк', ['brief', 'wallet', 'account', 'safety']], ['trace', 'Цепочка денег', []], ['peers', 'С кем переводы', ['peers', 'linked']], ['ops', 'Операции', ['flow', 'hours', 'history']], ['assets', 'Подарки и токены', ['nfts', 'tokens', 'btc']]],
 	tx: [['main', 'Операция', ['tx']]],
 	gift: [['gift', 'Подарок', ['gift', 'giftlinks']], ['owner', 'Владелец', ['giftowner']]],
 	phone: [['main', 'Номер', ['phone', 'phonelinks']]],
@@ -19,6 +19,7 @@ const KEY_FACTS = { domain: [['rdap', 4], ['dns', 3], ['standing', 1]], ip: [['g
 const START = ['crypto', 'gift', 'tx', 'user', 'email', 'phone', 'domain', 'ip', 'photo'];
 const DOCK_ICONS = { summary: 'lucide-sparkles', net: 'lucide-network', mail: 'lucide-mail', names: 'lucide-signature', history: 'lucide-history', site: 'lucide-activity', audit: 'lucide-shield-check', place: 'lucide-map-pin', surface: 'lucide-server', rep: 'lucide-shield-alert', main: 'lucide-list', who: 'lucide-contact', acc: 'lucide-users', prof: 'lucide-id-card', wallet: 'lucide-wallet', trace: 'lucide-route', peers: 'lucide-arrow-left-right', ops: 'lucide-list-ordered', assets: 'lucide-gift', gift: 'lucide-gift', owner: 'lucide-user-round', search: 'lucide-search' };
 // tiles that need the whole width
+const QUICK = new Set(['brief', 'account', 'wallet', 'dns', 'rdap', 'geo', 'ptr', 'maildomain', 'breaches', 'accounts', 'ghuser', 'phone', 'tx', 'gift']);
 const WIDE = new Set(['gallery', 'peers', 'timeline', 'accounts', 'gift', 'names']);
 const trimmed = (s, n) => (s.length > n ? s.slice(0, Math.ceil(n / 2)) + '…' + s.slice(-Math.floor(n / 2) + 1) : s);
 
@@ -44,7 +45,10 @@ class OsintView extends ItemView {
 		this.searchButton = tool(right, 'lucide-search', 'Искать другое', () => this.openSearch());
 		tool(right, 'lucide-image', 'Метаданные фото', () => this.picker.click());
 		tool(right, 'lucide-file-up', 'Импорт отчёта OSINT (.txt)', () => new ImportModal(this.plugin).open());
-		this.clearButton = tool(right, 'lucide-eraser', 'Забыть всё проверенное', () => this.clearCase());
+		tool(right, 'lucide-history', 'История поиска', () => new HistoryModal(this).open());
+		tool(right, 'lucide-folder', 'Дела', () => new CasesModal(this).open());
+		tool(right, 'lucide-eye', 'Слежение', () => new WatchModal(this).open());
+		this.clearButton = tool(right, 'lucide-eraser', 'Очистить экран (история останется)', () => this.clearCase());
 
 		this.stage = root.createDiv({ cls: 'bx-stage' });
 
@@ -93,11 +97,23 @@ class OsintView extends ItemView {
 		document.addEventListener('paste', onPaste, true);
 		this.register(() => document.removeEventListener('paste', onPaste, true));
 		this.home();
+		// what was looked up last time comes back as it was, without asking anybody again
+		if (this.plugin.memory.keeps && this.plugin.memory.data.entries.length) { this.restore(this.plugin.memory.data.entries.slice(-12)); this.home(); }
 	}
 
 	async onClose() { for (const e of this.entities.values()) this.forget(e); }
 	forget(e) { e.alive = false; if (e.blob) { URL.revokeObjectURL(e.blob); e.blob = ''; } if (e.trace && e.trace.trail) e.trace.trail.stopped = true; }
 
+	restore(entries) {
+		let last = null;
+		for (const e of entries) {
+			let entity = this.entities.get(e.key);
+			if (!entity) entity = this.make(e.key, e.raw, { type: e.type, value: e.value }, this.entities.get(e.parent) || null, true);
+			last = entity;
+		}
+		if (last) this.show(last);
+	}
+	context() { return { keys: this.plugin.data.keys, labels: this.plugin.memory.data.labels, known: this.plugin.memory.known() }; }
 	showKind() {
 		const { type } = detect(this.input.value);
 		this.kind.setText(type === 'empty' ? '' : KINDS[type].label);
@@ -206,10 +222,11 @@ class OsintView extends ItemView {
 	}
 
 	// ---------- one subject ----------
-	make(key, raw, found, parent) {
+	make(key, raw, found, parent, restored) {
 		const type = found.type, value_ = found.value;
-		const entity = { key, raw, type, value: value_, parent: parent || null, origin: null, alive: true, sections: new Map(), total: 0, done: 0, tab: 'summary', tabs: new Map(), picture: '', ctx: { keys: this.plugin.data.keys } };
+		const entity = { key, raw, type, value: value_, parent: parent || null, origin: null, alive: true, sections: new Map(), total: 0, done: 0, tab: 'summary', tabs: new Map(), picture: '', restored: !!restored, ctx: this.context() };
 		this.entities.set(key, entity);
+		if (!restored) this.plugin.memory.record(entity);
 		// the drawers of rows see the subject they draw for, not whatever happens to be open
 		entity.face_ = { subject: value_, plugin: this.plugin, lookup: (t) => this.lookup(t, entity), graph: (rows) => this.graph(rows, entity), trailToBoard: (trail) => this.trailToBoard(trail, entity), saveRows: (title, source, rows) => this.saveRows(entity, title, source, rows) };
 
@@ -231,6 +248,7 @@ class OsintView extends ItemView {
 		entity.quick = button(acts, 'lucide-corner-down-right', 'Туда же');
 		entity.quick.addEventListener('click', () => this.saveSame(entity));
 		this.showQuick(entity);
+		this.caseActs(entity, side.createDiv({ cls: 'bx-acts' }));
 		entity.originBar = side.createDiv();
 
 		entity.scroll = page.createDiv({ cls: 'bx-scroll' });
@@ -261,6 +279,49 @@ class OsintView extends ItemView {
 		this.pickTab(entity, entity.tab);
 		this.progress(entity);
 		return entity;
+	}
+
+	caseActs(entity, acts) {
+		const memory = this.plugin.memory;
+		const add = (icon_, text, run) => button(acts, icon_, text).addEventListener('click', run);
+		add('lucide-folder-plus', 'В дело', () => new AskModal(this.app, 'В дело', 'Название дела (новое или существующее). Найденное из этого объекта пойдёт вместе с ним', Object.keys(memory.data.cases)[0], (name) => {
+			if (!name) return;
+			memory.record(entity);
+			const keys = [entity.key], walk = (p) => { for (const e of this.entities.values()) if (e.parent === p) { keys.push(e.key); walk(e); } };
+			walk(entity);
+			memory.addToCase(name, keys);
+			new Notice('Добавлено в дело «' + name + '»: ' + keys.length);
+		}).open());
+		if (entity.type !== 'crypto') return;
+		const coin = coinOf(entity.value);
+		add('lucide-tag', 'Метка', () => new AskModal(this.app, 'Метка адреса', 'Например: «касса», «мой», «мошенник». Пустое поле убирает метку', labelOf(memory.data.labels, entity.value), (text) => {
+			memory.label(entity.value, text);
+			new Notice(text ? 'Метка сохранена. Обновите раздел, чтобы увидеть её в нём' : 'Метка убрана');
+		}).open());
+		if (!COIN_OF[coin]) return;
+		add('lucide-eye', 'Следить', () => { memory.data.watch[entity.value] = { seen: Math.floor(Date.now() / 1000), checked: Date.now() }; memory.save(); new Notice('Добавлено в слежение'); });
+		add('lucide-git-compare', 'Сравнить', () => new AskModal(this.app, 'Сравнить кошельки', 'Адрес второго кошелька той же сети', '', async (other) => {
+			const second = detect(other);
+			if (second.type !== 'crypto' || coinOf(second.value) !== coin) throw new Error('нужен адрес той же сети');
+			new Notice('OSINT: сравниваю…');
+			const rows = compareRows(entity.value, await bookOf(entity.ctx, coin, entity.value), second.value, await ledger(coin, second.value, {}), coin, memory.data.labels);
+			const c = { id: 'compare-' + second.value, title: 'Сравнение с ' + short(second.value), source: 'по истории переводов', run: async () => rows };
+			memory.put(entity.key, c, rows);
+			await this.section(entity, 'summary', c);
+			this.pickTab(entity, 'summary');
+		}).open());
+		const graph = button(acts, 'lucide-workflow', 'Граф расследования');
+		graph.addEventListener('click', async () => {
+			if (!boardsReady()) { new Notice('Нужна более новая версия Basalt'); return; }
+			graph.disabled = true;
+			new Notice('OSINT: строю граф…');
+			try {
+				const book = await bookOf(entity.ctx, coin, entity.value), linked = coin === 'TON' ? await tonDeposits(entity.ctx, entity.value) : [];
+				const path = await this.newBoard('Расследование ' + entity.value.slice(0, 16));
+				await window.__bsBoard.append(path, investigationCards(entity.value, book, coin, linked, memory.data.labels, new Date().toLocaleString('ru-RU')), { layout: 'free' });
+			} catch (e) { new Notice('Граф не создан: ' + e.message, 6000); }
+			graph.disabled = false;
+		});
 	}
 
 	addTab(entity, id, title) {
@@ -328,7 +389,9 @@ class OsintView extends ItemView {
 		entity.sections.set(c.title, section);
 		entity.tabs.get(tab).sections.push(section);
 		entity.total++;
-		const load = async () => {
+		const load = async (forced) => {
+			const memory = this.plugin.memory, hit = forced ? null : memory.result(entity.key, c.id);
+			const cached = hit && (entity.restored || Date.now() - hit.at < FRESH) ? hit : null;
 			card.body.empty(); card.tools.empty(); card.count.setText('');
 			const wait = card.body.createDiv({ cls: 'bos-wait', attr: { role: 'status', 'aria-label': 'Загружается' } });
 			for (let i = 0; i < 3; i++) wait.createDiv();
@@ -336,14 +399,16 @@ class OsintView extends ItemView {
 			card.el.classList.remove('is-clipped', 'is-whole'); if (card.more) { card.more.remove(); card.more = null; }
 			this.progress(entity);
 			let rows = [], error = '';
-			try { rows = await c.run(entity.value, entity.ctx); } catch (e) { error = e.message || String(e); }
+			if (cached) rows = cached.rows;
+			else if (entity.restored && !forced) error = 'в прошлый раз не получено';
+			else try { rows = await c.run(entity.value, entity.ctx); memory.put(entity.key, c, rows); } catch (e) { error = e.message || String(e); }
 			if (!entity.alive) return false;
 			data.rows = rows; data.error = error; data.ready = true;
 			card.body.empty();
 			if (error) {
 				const line = card.body.createDiv({ cls: 'bos-fail' });
 				line.createSpan({ text: 'Не получено: ' + error, cls: 'bos-err' });
-				button(line, 'lucide-rotate-cw', 'Повторить').addEventListener('click', async () => { entity.done--; if (await load()) { entity.done++; this.progress(entity); } });
+				button(line, 'lucide-rotate-cw', 'Повторить').addEventListener('click', async () => { entity.done--; entity.ctx = this.context(); if (await load(true)) { entity.done++; this.progress(entity); } });
 			} else if (!rows.length) { card.body.createDiv({ text: 'Ничего не найдено.', cls: 'bos-muted' }); card.el.classList.add('is-empty'); }
 			else {
 				const found = c.draw === 'accounts' ? rows.filter((r) => r[1] === STATE.yes).length : c.draw === 'names' ? rows.filter((r) => r[0] === 'Имя').length : rows.length;
@@ -353,9 +418,16 @@ class OsintView extends ItemView {
 				if (!entity.picture && this.plugin.data.images !== false) this.showFace(entity, pictureOf(rows));
 			}
 			tool(card.tools, 'lucide-save', 'Сохранить только этот раздел', () => this.saveDialog(entity, [data]));
+			tool(card.tools, 'lucide-rotate-cw', cached ? 'Обновить (данные от ' + stamp(cached.at) + ')' : 'Обновить', async () => { entity.done--; entity.ctx = this.context(); if (await load(true)) { entity.done++; this.progress(entity); } });
 			if (entity === this.current) this.fitTiles(entity);
 			return true;
 		};
+		// quick mode: only the first look is taken at once, the rest wait for a press
+		if (this.plugin.data.quick && !entity.restored && !QUICK.has(c.id) && !this.plugin.memory.result(entity.key, c.id)) {
+			entity.total--;
+			button(card.body, 'lucide-download', 'Загрузить').addEventListener('click', async () => { entity.total++; if (await load()) { entity.done++; this.progress(entity); } });
+			return;
+		}
 		if (await load()) { entity.done++; this.progress(entity); }
 	}
 

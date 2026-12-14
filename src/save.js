@@ -180,6 +180,11 @@ function keyFields(plugin, parent, saved) {
 		input.addEventListener('input', () => { values[id] = input.value.trim(); });
 		tool(line, 'lucide-eye', 'Показать или скрыть', () => { input.type = input.type === 'password' ? 'text' : 'password'; });
 	}
+	for (const [key, text, on] of [['history', 'Хранить историю поиска (файл history.json в папке расширения, без шифрования)', plugin.data.history !== false], ['quick', 'Быстрая проверка: сначала только главное, остальное по кнопке', !!plugin.data.quick]]) {
+		const l = parent.createEl('label', { cls: 'bos-check' }), i = l.createEl('input', { type: 'checkbox' });
+		i.checked = on; l.createSpan({ text });
+		i.addEventListener('change', async () => { plugin.data[key] = i.checked; await plugin.saveData(plugin.data); });
+	}
 	const pics = parent.createEl('label', { cls: 'bos-check bos-images' }), box = pics.createEl('input', { type: 'checkbox' });
 	box.checked = plugin.data.images !== false;
 	pics.createSpan({ text: 'Показывать картинки (NFT, подарки, аватары). Их серверы увидят ваш IP: fragment.com, tonapi.io, Telegram, GitHub, Gravatar' });

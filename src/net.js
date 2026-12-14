@@ -7,12 +7,15 @@ function keyFor(url) {
 	const rule = KEY_HEADERS[host];
 	return rule && KEYS[rule[0]] ? rule[1](KEYS[rule[0]]) : {};
 }
+// while a case is being collected every answer is kept as it came
+let RAW = null;
 async function get(url, headers) {
 	let timer;
 	const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('нет ответа за 25 секунд')), 25000); });
 	try {
 		const r = await Promise.race([requestUrl({ url, throw: false, headers: Object.assign({ Accept: 'application/json', 'User-Agent': 'Basalt-OSINT' }, keyFor(url), headers) }), late]);
 		const text = String(r.text || '');
+		if (RAW) RAW.push({ url, at: new Date().toISOString(), status: r.status, text });
 		let json = null; try { json = JSON.parse(text); } catch (e) { /* not JSON */ }
 		return { status: r.status, json, text };
 	} finally { clearTimeout(timer); }

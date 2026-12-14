@@ -31,8 +31,8 @@ const twice = (job) => job().catch(() => sleepFor(1500).then(job));
 async function ledger(coin, address, ctx) {
 	const own = {};
 	if (coin === 'TON') {
-		const a = await tonAddress(own, address), account = tonOk(await tonGet('accounts/' + enc(a))), events = tonOk(await tonGet('accounts/' + enc(a) + '/events?limit=100')).events || [];
-		return { address: tonFriendly(account.address), label: account.name || '', scam: !!account.is_scam, cut: events.length >= 100, list: tonLedger(account.address, events) };
+		const { account, events, cut } = await tonEvents(ctx || own, address);
+		return { address: tonFriendly(account.address), label: account.name || '', scam: !!account.is_scam, cut, list: tonLedger(account.address, events) };
 	}
 	if (UTXO[coin]) { const txs = await utxoTxs(own, coin, address); return { address, label: '', scam: false, cut: txs.length >= 100, list: utxoLedger(coin, address, txs) }; }
 	if (coin === 'Ethereum и совместимые сети') {
@@ -46,11 +46,11 @@ async function ledger(coin, address, ctx) {
 			if (!other.hash || !id || other.hash.toLowerCase() === address.toLowerCase()) continue;
 			list.push({ time: Math.floor(Date.parse(t.timestamp) / 1000), in: incoming, peer: other.hash, name: other.ens_domain_name || other.name || '', scam: !!other.is_scam, asset: { id, symbol: clip(token.symbol || '?', 16), decimals: Number((t.total && t.total.decimals) || token.decimals || 0) }, amount: BigInt((t.total && t.total.value) || 0), url: 'https://eth.blockscout.com/tx/' + enc(t.transaction_hash || t.tx_hash || '') });
 		}
-		return { address, label: info.name || info.ens_domain_name || '', scam: !!info.is_scam, cut: partial || (txs || []).length >= 50 || (tokens.items || []).length >= 50, list };
+		return { address, label: info.name || info.ens_domain_name || '', scam: !!info.is_scam, cut: partial || (txs || []).length >= 300 || (tokens.items || []).length >= 50, list };
 	}
 	if (coin === 'Tron') {
 		const raw = await tronTransfers(own, address);
-		return { address, label: '', scam: false, cut: raw.length >= 50, list: tronMoves(address, raw).map((m) => ({ time: m.time, in: m.in, peer: m.peer, name: m.name, scam: m.scam, asset: { id: m.contract || m.symbol, symbol: m.symbol, decimals: m.decimals }, amount: m.amount, url: 'https://tronscan.org/#/transaction/' + enc(m.id) })) };
+		return { address, label: '', scam: false, cut: raw.length >= 300, list: tronMoves(address, raw).map((m) => ({ time: m.time, in: m.in, peer: m.peer, name: m.name, scam: m.scam, asset: { id: m.contract || m.symbol, symbol: m.symbol, decimals: m.decimals }, amount: m.amount, url: 'https://tronscan.org/#/transaction/' + enc(m.id) })) };
 	}
 	throw new Error('для этой сети цепочка не строится');
 }

@@ -177,12 +177,15 @@ function keyFor(url) {
 	const rule = KEY_HEADERS[host];
 	return rule && KEYS[rule[0]] ? rule[1](KEYS[rule[0]]) : {};
 }
+// while a case is being collected every answer is kept as it came
+let RAW = null;
 async function get(url, headers) {
 	let timer;
 	const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('нет ответа за 25 секунд')), 25000); });
 	try {
 		const r = await Promise.race([requestUrl({ url, throw: false, headers: Object.assign({ Accept: 'application/json', 'User-Agent': 'Basalt-OSINT' }, keyFor(url), headers) }), late]);
 		const text = String(r.text || '');
+		if (RAW) RAW.push({ url, at: new Date().toISOString(), status: r.status, text });
 		let json = null; try { json = JSON.parse(text); } catch (e) { /* not JSON */ }
 		return { status: r.status, json, text };
 	} finally { clearTimeout(timer); }
@@ -1528,10 +1531,21 @@ async function tonNftRows(ctx, v) {
 	return rows;
 }
 
-// the last operations, fetched once for both cards
+// the history, up to TON_PAGES hundreds of operations, fetched once for all cards
+const TON_PAGES = 6;
 function tonEvents(ctx, v) {
 	if (!ctx.events) {
-		ctx.events = (async () => { const a = await tonAddress(ctx, v); const me = tonOk(await tonGet('accounts/' + enc(a))).address; return { me, events: tonOk(await tonGet('accounts/' + enc(a) + '/events?limit=100')).events || [] }; })();
+		ctx.events = (async () => {
+			const a = await tonAddress(ctx, v), account = tonOk(await tonGet('accounts/' + enc(a))), events = [];
+			let before = '';
+			for (let page = 0; page < TON_PAGES; page++) {
+				const j = tonOk(await tonGet('accounts/' + enc(a) + '/events?limit=100' + before));
+				events.push(...(j.events || []));
+				if ((j.events || []).length < 100 || !j.next_from) return { me: account.address, account, events, cut: false };
+				before = '&before_lt=' + enc(String(j.next_from));
+			}
+			return { me: account.address, account, events, cut: true };
+		})();
 		ctx.events.catch(() => { ctx.events = null; });
 	}
 	return ctx.events;
@@ -1570,17 +1584,22 @@ function depositOf(address, moves) {
 	for (const m of coins) if (m.in && m.amount >= 500000000n && m.peer !== address) { const s = senders.get(m.peer) || { peer: m.peer, name: m.name, sum: 0n }; s.sum += m.amount; senders.set(m.peer, s); }
 	return { address, hot: targets[0], hotName: out[0].name, senders: [...senders.values()] };
 }
-async function tonLinkedRows(ctx, v) {
-	const { me, events } = await tonEvents(ctx, v), self = tonFriendly(me);
+async function tonDeposits(ctx, v) {
+	const { me, events } = await tonEvents(ctx, v), found = [];
 	const paid = tally(withoutDust(tonMoves(me, events)).kept).filter((p) => p.outSum >= 500000000n && !p.scam).sort((a, b) => (b.outSum > a.outSum ? 1 : -1)).slice(0, 6);
-	const rows = [];
 	for (const p of paid) {
 		const account = tonOk(await tonGet('accounts/' + enc(p.peer))), theirs = tonOk(await tonGet('accounts/' + enc(p.peer) + '/events?limit=100')).events || [];
 		// a wallet with a long history is a person or a service of its own, not an address made for one client
 		if (theirs.length >= 100) continue;
 		const d = depositOf(p.peer, tonMoves(account.address, theirs));
-		if (!d) continue;
-		rows.push(row('Депозитный адрес', p.peer + ' · всё пересылает на ' + (d.hotName || d.hot), tonLink(p.peer), 'warn'));
+		if (d) found.push(d);
+	}
+	return found;
+}
+async function tonLinkedRows(ctx, v) {
+	const self = tonFriendly((await tonEvents(ctx, v)).me), rows = [];
+	for (const d of await tonDeposits(ctx, v)) {
+		rows.push(row('Депозитный адрес', d.address + ' · всё пересылает на ' + (d.hotName || d.hot), tonLink(d.address), 'warn'));
 		for (const s of d.senders.filter((x) => x.peer !== self)) {
 			const r = row('Пополняет тот же адрес', (s.name ? s.name + ' · ' : '') + s.peer + ' · ' + units(s.sum, 9) + ' TON', tonLink(s.peer), 'warn');
 			r.seek = s.peer;
@@ -1592,7 +1611,7 @@ async function tonLinkedRows(ctx, v) {
 }
 async function tonHistoryRows(ctx, v) {
 	const { me, events } = await tonEvents(ctx, v), d = withoutDust(tonMoves(me, events));
-	const rows = d.kept.slice(0, 80).map((m) => {
+	const rows = d.kept.slice(0, 300).map((m) => {
 		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + short(m.item) : m.type);
 		const r = row(day(m.time), (m.in ? '← получено ' : '→ отправлено ') + what + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.comment ? ' · «' + clip(m.comment, 90) + '»' : ''), tonLink(m.peer), m.scam ? 'warn' : undefined);
 		r.seek = m.peer;
@@ -1775,7 +1794,20 @@ async function ethAccountRows(a) {
 	return rows;
 }
 function ethTxs(ctx, a) {
-	if (!ctx.txs) { ctx.txs = get(ETH_API + 'addresses/' + enc(a) + '/transactions').then((r) => expect(r).items || []); ctx.txs.catch(() => { ctx.txs = null; }); }
+	if (!ctx.txs) {
+		ctx.txs = (async () => {
+			const all = [];
+			let next = '';
+			for (let page = 0; page < 6; page++) {
+				const j = expect(await get(ETH_API + 'addresses/' + enc(a) + '/transactions' + next));
+				all.push(...(j.items || []));
+				if (!j.next_page_params) break;
+				next = '?' + Object.entries(j.next_page_params).map(([k, v]) => enc(k) + '=' + enc(v === null ? 'null' : String(v))).join('&');
+			}
+			return all;
+		})();
+		ctx.txs.catch(() => { ctx.txs = null; });
+	}
 	return ctx.txs;
 }
 function ethMoves(a, txs) {
@@ -1810,7 +1842,15 @@ async function tronAccountRows(a) {
 }
 async function tronTransfers(ctx, a) {
 	if (!ctx.txs) {
-		ctx.txs = get('https://apilist.tronscanapi.com/api/filter/trc20/transfers?relatedAddress=' + enc(a) + '&limit=50&start=0').then((r) => expect(r).token_transfers || []);
+		ctx.txs = (async () => {
+			const all = [];
+			for (let start = 0; start < 300; start += 50) {
+				const list = expect(await get('https://apilist.tronscanapi.com/api/filter/trc20/transfers?relatedAddress=' + enc(a) + '&limit=50&start=' + start)).token_transfers || [];
+				all.push(...list);
+				if (list.length < 50) break;
+			}
+			return all;
+		})();
 		ctx.txs.catch(() => { ctx.txs = null; });
 	}
 	return ctx.txs;
@@ -1873,12 +1913,24 @@ async function txRows(hash) {
 
 // ---------------------------------------------------------------- which wallet checks apply
 function walletChecks(coin) {
+	const list = walletChecksOf(coin);
+	if (!COIN_OF[coin]) return list;
+	const read = (id, title, make, draw) => check(id, title, 'по истории переводов', async (v, ctx) => make(await bookOf(ctx, coin, v), v, ctx), draw);
+	return [
+		read('brief', 'Что нашлось', (b, v, ctx) => briefRows(b, coin, ctx.labels)),
+		read('safety', 'Проверка перед переводом', (b, v, ctx) => safetyRows(v, b, coin, ctx.labels, ctx.known)),
+		...list,
+		read('flow', 'Пришло и ушло дальше', (b, v, ctx) => flowRows(b, coin, ctx.labels)),
+		read('hours', 'Часы активности', (b) => hourRows(b, coin)),
+	];
+}
+function walletChecksOf(coin) {
 	const mk = (id, title, source, run, draw) => check(id, title, source, run, draw);
 	const first = mk('wallet', 'Адрес', 'считается на этом компьютере', async (v) => walletRows(v));
 	if (coin === 'TON') return [
 		mk('account', 'Кошелёк', 'tonapi.io', (v, ctx) => tonAccountRows(ctx, v), 'stats'),
 		mk('nfts', 'Подарки Telegram и NFT', 'tonapi.io', (v, ctx) => tonNftRows(ctx, v), 'gallery'),
-		mk('peers', 'С кем были переводы', 'по последним 100 событиям, tonapi.io', (v, ctx) => tonPeerRows(ctx, v), 'peers'),
+		mk('peers', 'С кем были переводы', 'по истории до 600 событий, tonapi.io', (v, ctx) => tonPeerRows(ctx, v), 'peers'),
 		mk('history', 'Операции', 'tonapi.io', (v, ctx) => tonHistoryRows(ctx, v), 'timeline'),
 		mk('linked', 'Связанные кошельки', 'общие депозитные адреса, tonapi.io', (v, ctx) => tonLinkedRows(ctx, v)),
 		mk('tokens', 'Токены', 'tonapi.io', (v, ctx) => tonTokenRows(ctx, v), 'tokens'),
@@ -2172,6 +2224,11 @@ function keyFields(plugin, parent, saved) {
 		const input = line.createEl('input', { type: 'password', value: values[id] || '', attr: { spellcheck: 'false', autocomplete: 'off', placeholder: 'вставьте ключ', 'aria-label': 'Ключ ' + title } });
 		input.addEventListener('input', () => { values[id] = input.value.trim(); });
 		tool(line, 'lucide-eye', 'Показать или скрыть', () => { input.type = input.type === 'password' ? 'text' : 'password'; });
+	}
+	for (const [key, text, on] of [['history', 'Хранить историю поиска (файл history.json в папке расширения, без шифрования)', plugin.data.history !== false], ['quick', 'Быстрая проверка: сначала только главное, остальное по кнопке', !!plugin.data.quick]]) {
+		const l = parent.createEl('label', { cls: 'bos-check' }), i = l.createEl('input', { type: 'checkbox' });
+		i.checked = on; l.createSpan({ text });
+		i.addEventListener('change', async () => { plugin.data[key] = i.checked; await plugin.saveData(plugin.data); });
 	}
 	const pics = parent.createEl('label', { cls: 'bos-check bos-images' }), box = pics.createEl('input', { type: 'checkbox' });
 	box.checked = plugin.data.images !== false;
@@ -3072,8 +3129,8 @@ const twice = (job) => job().catch(() => sleepFor(1500).then(job));
 async function ledger(coin, address, ctx) {
 	const own = {};
 	if (coin === 'TON') {
-		const a = await tonAddress(own, address), account = tonOk(await tonGet('accounts/' + enc(a))), events = tonOk(await tonGet('accounts/' + enc(a) + '/events?limit=100')).events || [];
-		return { address: tonFriendly(account.address), label: account.name || '', scam: !!account.is_scam, cut: events.length >= 100, list: tonLedger(account.address, events) };
+		const { account, events, cut } = await tonEvents(ctx || own, address);
+		return { address: tonFriendly(account.address), label: account.name || '', scam: !!account.is_scam, cut, list: tonLedger(account.address, events) };
 	}
 	if (UTXO[coin]) { const txs = await utxoTxs(own, coin, address); return { address, label: '', scam: false, cut: txs.length >= 100, list: utxoLedger(coin, address, txs) }; }
 	if (coin === 'Ethereum и совместимые сети') {
@@ -3087,11 +3144,11 @@ async function ledger(coin, address, ctx) {
 			if (!other.hash || !id || other.hash.toLowerCase() === address.toLowerCase()) continue;
 			list.push({ time: Math.floor(Date.parse(t.timestamp) / 1000), in: incoming, peer: other.hash, name: other.ens_domain_name || other.name || '', scam: !!other.is_scam, asset: { id, symbol: clip(token.symbol || '?', 16), decimals: Number((t.total && t.total.decimals) || token.decimals || 0) }, amount: BigInt((t.total && t.total.value) || 0), url: 'https://eth.blockscout.com/tx/' + enc(t.transaction_hash || t.tx_hash || '') });
 		}
-		return { address, label: info.name || info.ens_domain_name || '', scam: !!info.is_scam, cut: partial || (txs || []).length >= 50 || (tokens.items || []).length >= 50, list };
+		return { address, label: info.name || info.ens_domain_name || '', scam: !!info.is_scam, cut: partial || (txs || []).length >= 300 || (tokens.items || []).length >= 50, list };
 	}
 	if (coin === 'Tron') {
 		const raw = await tronTransfers(own, address);
-		return { address, label: '', scam: false, cut: raw.length >= 50, list: tronMoves(address, raw).map((m) => ({ time: m.time, in: m.in, peer: m.peer, name: m.name, scam: m.scam, asset: { id: m.contract || m.symbol, symbol: m.symbol, decimals: m.decimals }, amount: m.amount, url: 'https://tronscan.org/#/transaction/' + enc(m.id) })) };
+		return { address, label: '', scam: false, cut: raw.length >= 300, list: tronMoves(address, raw).map((m) => ({ time: m.time, in: m.in, peer: m.peer, name: m.name, scam: m.scam, asset: { id: m.contract || m.symbol, symbol: m.symbol, decimals: m.decimals }, amount: m.amount, url: 'https://tronscan.org/#/transaction/' + enc(m.id) })) };
 	}
 	throw new Error('для этой сети цепочка не строится');
 }
@@ -3439,6 +3496,408 @@ function drawTrailPanel(parent, entity, view) {
 	fillAssets();
 }
 
+// ---------------------------------------------------------------- what a wallet's history says: summary, passing through, hours, safety, comparison, graph
+const COIN_OF = { TON: ['TON', 9, 10000000n], Bitcoin: ['BTC', 8, 1000n], Litecoin: ['LTC', 8, 100000n], Tron: ['USDT', 6, 100000n], 'Ethereum и совместимые сети': ['ETH', 18, 100000000000000n] };
+
+// one address has several spellings on TON (EQ…, UQ…, 0:…): labels and matches go by what they stand for
+function addressKey(a) {
+	const s = String(a || '').trim();
+	if (/^[EUk0]Q[A-Za-z0-9_+\/-]{46}$/.test(s)) {
+		const b = atob(s.replace(/-/g, '+').replace(/_/g, '/'));
+		let hex = ''; for (let i = 2; i < 34; i++) hex += b.charCodeAt(i).toString(16).padStart(2, '0');
+		return (b.charCodeAt(1) === 255 ? '-1:' : '0:') + hex;
+	}
+	return /^(0x|0:|-1:)/i.test(s) ? s.toLowerCase() : s;
+}
+const labelOf = (labels, a) => (labels && labels[addressKey(a)]) || '';
+const named = (labels, peer, name) => { const l = labelOf(labels, peer); return (l ? '[' + l + '] ' : '') + (name ? name + ' · ' : '') + peer; };
+
+// the wallet's history once for all the cards that read it
+function bookOf(ctx, coin, v) {
+	if (!ctx.book) { ctx.book = ledger(coin, v, ctx); ctx.book.catch(() => { ctx.book = null; }); }
+	return ctx.book;
+}
+
+// the coin that is counted: the network's own, on Tron the token met most often
+function mainMoves(book, coin) {
+	const [symbol, decimals, dust] = COIN_OF[coin];
+	let id = symbol;
+	if (coin === 'Tron') { const n = new Map(); for (const m of book.list) n.set(m.asset.id, (n.get(m.asset.id) || 0) + 1); id = [...n].sort((a, b) => b[1] - a[1])[0]?.[0] || symbol; }
+	const all = book.list.filter((m) => m.asset.id === id && m.amount !== null);
+	const real = new Set(all.filter((m) => !(m.in && m.amount < dust)).map((m) => m.peer));
+	const moves = all.filter((m) => !(m.in && m.amount < dust && !real.has(m.peer))).sort((a, b) => a.time - b.time);
+	const first = moves[0];
+	return { moves, dust: all.length - moves.length, symbol: first ? first.asset.symbol : symbol, decimals: first ? first.asset.decimals : decimals };
+}
+
+function totals(moves, incoming) {
+	const by = new Map();
+	for (const m of moves) {
+		if (m.in !== incoming || !m.peer) continue;
+		const p = by.get(m.peer) || { peer: m.peer, name: '', sum: 0n, n: 0 };
+		p.sum += m.amount; p.n++; if (m.name) p.name = m.name; by.set(m.peer, p);
+	}
+	return [...by.values()].sort((a, b) => (b.sum > a.sum ? 1 : b.sum < a.sum ? -1 : 0));
+}
+const sumOf = (list) => list.reduce((n, p) => n + p.sum, 0n);
+
+// money that came and left again soon: each incoming transfer with the first outgoing one after it
+function passes(moves, within) {
+	const used = new Set(), out = [];
+	for (let i = 0; i < moves.length; i++) {
+		const a = moves[i];
+		if (!a.in || !a.amount) continue;
+		for (let j = i + 1; j < moves.length && moves[j].time - a.time <= within; j++) {
+			const b = moves[j];
+			// at least half of what came, so that a fee or a small purchase does not count as passing it on
+			if (b.in || used.has(j) || b.amount * 2n < a.amount || b.amount > a.amount * 2n) continue;
+			used.add(j); out.push({ in: a, out: b, wait: b.time - a.time }); break;
+		}
+	}
+	return out;
+}
+const spell = (s) => (s < 90 ? s + ' с' : s < 5400 ? Math.round(s / 60) + ' мин' : Math.round(s / 3600) + ' ч');
+
+function briefRows(book, coin, labels) {
+	const { moves, dust, symbol, decimals } = mainMoves(book, coin), rows = [];
+	const money = (n) => units(n, decimals, 4) + ' ' + symbol;
+	if (book.scam) rows.push(row('Внимание', 'обозреватель помечает этот адрес как мошеннический', '', 'bad'));
+	if (!moves.length) { rows.push(row('Переводы', 'переводов ' + symbol + ' в прочитанной части истории нет')); return rows; }
+	const from = totals(moves, true), to = totals(moves, false), quick = passes(moves, 3600), came = moves.filter((m) => m.in).length;
+	rows.push(row('Период', day(moves[0].time) + ' — ' + day(moves[moves.length - 1].time) + (book.cut ? ' (прочитана только последняя часть истории)' : ' (вся история)'), '', book.cut ? 'warn' : undefined));
+	rows.push(row('Пришло', money(sumOf(from)) + ' · переводов: ' + came + ' · отправителей: ' + from.length));
+	rows.push(row('Ушло', money(sumOf(to)) + ' · переводов: ' + (moves.length - came) + ' · получателей: ' + to.length));
+	for (const [title, list] of [['Главный источник', from], ['Главный получатель', to]]) for (const p of list.slice(0, 3)) {
+		const r = row(title, named(labels, p.peer, p.name) + ' · ' + money(p.sum) + ' (' + p.n + ')'); r.seek = p.peer; rows.push(r);
+	}
+	rows.push(row('Что не входит', 'покупки NFT, обмены и переводы токенов в этих суммах не считаются'));
+	if (came && quick.length) rows.push(row('Транзит', quick.length + ' из ' + came + ' поступлений ушли дальше в течение часа', '', quick.length * 2 >= came && quick.length > 2 ? 'warn' : undefined));
+	if (dust) rows.push(row('Спам', 'мелких переводов от незнакомцев не учтено: ' + dust));
+	return rows;
+}
+
+function flowRows(book, coin, labels) {
+	const { moves, symbol, decimals } = mainMoves(book, coin), money = (n) => units(n, decimals, 4) + ' ' + symbol;
+	return passes(moves, 86400).reverse().slice(0, 40).map((p) => {
+		const r = row(day(p.in.time), money(p.in.amount) + ' от ' + named(labels, p.in.peer, p.in.name) + ' → через ' + spell(p.wait) + ' ' + money(p.out.amount) + ' на ' + named(labels, p.out.peer, p.out.name), p.out.url, p.wait < 600 ? 'warn' : undefined);
+		r.seek = p.out.peer; return r;
+	});
+}
+
+function hourCounts(moves) {
+	const h = Array(24).fill(0);
+	// only what the owner sends says when the owner is awake
+	for (const m of moves) if (!m.in) h[new Date(m.time * 1000).getUTCHours()]++;
+	return h;
+}
+function hourRows(book, coin) {
+	const h = hourCounts(mainMoves(book, coin).moves), total = h.reduce((a, b) => a + b, 0), most = Math.max(...h);
+	if (total < 5) return [row('Часы', 'исходящих переводов слишком мало, чтобы судить')];
+	let quiet = 0, at = 0;
+	for (let s = 0; s < 24; s++) { let n = 0; for (let k = 0; k < 8; k++) n += h[(s + k) % 24]; if (s === 0 || n < quiet) { quiet = n; at = s; } }
+	const rows = h.map((n, i) => (n ? row(String(i).padStart(2, '0') + ':00 UTC', '▇'.repeat(Math.max(1, Math.round((20 * n) / most))) + ' ' + n) : null)).filter(Boolean);
+	rows.unshift(row('Тише всего', 'с ' + String(at).padStart(2, '0') + ':00 до ' + String((at + 8) % 24).padStart(2, '0') + ':00 UTC (' + quiet + ' из ' + total + '). Если это сон, часовой пояс около UTC' + (((2 - at + 36) % 24) - 12 >= 0 ? '+' : '') + (((2 - at + 36) % 24) - 12) + ' — это только догадка'));
+	return rows;
+}
+
+// an address that looks like a known one by its ends is the usual way to steal a transfer
+const ends = (a) => { const s = String(a); return s.slice(2, 6) + '|' + s.slice(-4); };
+function lookalikesOf(address, known) {
+	return [...new Set(known)].filter((k) => k && addressKey(k) !== addressKey(address) && ends(k) === ends(address));
+}
+function safetyRows(address, book, coin, labels, known) {
+	const { moves, dust } = mainMoves(book, coin), rows = [], mine = labelOf(labels, address);
+	if (mine) rows.push(row('Ваша метка', mine, '', /мошен|scam|обман/i.test(mine) ? 'bad' : undefined));
+	if (book.scam) rows.push(row('Обозреватель', 'помечен как мошеннический: не переводите', '', 'bad'));
+	const twins = lookalikesOf(address, (known || []).concat(moves.map((m) => m.peer)));
+	for (const t of twins) rows.push(row('Похож на другой', 'начало и конец совпадают с ' + t + '. Возможна подмена адреса', '', 'bad'));
+	if (!moves.length) rows.push(row('История', 'переводов не было: проверить получателя не по чему', '', 'warn'));
+	else {
+		const age = (Date.now() / 1000 - moves[0].time) / 86400;
+		if (!book.cut && age < 30) rows.push(row('Возраст', 'первый перевод ' + Math.max(0, Math.round(age)) + ' дн. назад', '', 'warn'));
+		if (moves.length < 5) rows.push(row('История', 'переводов всего ' + moves.length, '', 'warn'));
+	}
+	if (dust > 10) rows.push(row('Спам', 'на этот адрес шлют много мелочи (' + dust + '): не копируйте адреса из его истории', '', 'warn'));
+	if (!rows.some((r) => r[3])) rows.push(row('Итог', 'явных тревожных признаков нет. Это не гарантия', '', 'ok'));
+	return rows;
+}
+
+function compareRows(a, bookA, b, bookB, coin, labels) {
+	const x = mainMoves(bookA, coin), y = mainMoves(bookB, coin), rows = [];
+	const money = (n) => units(n, x.decimals, 4) + ' ' + x.symbol, keys = (moves, incoming) => new Map(totals(moves, incoming).map((p) => [addressKey(p.peer), p]));
+	const direct = x.moves.filter((m) => addressKey(m.peer) === addressKey(b));
+	if (direct.length) rows.push(row('Напрямую', 'переводов между ними: ' + direct.length, '', 'warn'));
+	for (const [title, incoming] of [['Общий источник', true], ['Общий получатель', false]]) {
+		const one = keys(x.moves, incoming), two = keys(y.moves, incoming);
+		for (const [k, p] of one) if (two.has(k)) { const r = row(title, named(labels, p.peer, p.name) + ' · первому ' + money(p.sum) + ', второму ' + money(two.get(k).sum), '', 'warn'); r.seek = p.peer; rows.push(r); }
+	}
+	const h = hourCounts(x.moves), g = hourCounts(y.moves), len = (v) => Math.sqrt(v.reduce((n, q) => n + q * q, 0));
+	if (len(h) && len(g)) rows.push(row('Часы активности', 'совпадают на ' + Math.round((100 * h.reduce((n, q, i) => n + q * g[i], 0)) / (len(h) * len(g))) + '% (слабый признак: у многих они похожи)'));
+	if (!rows.some((r) => r[3])) rows.unshift(row('Итог', 'общих контрагентов в прочитанной истории нет'));
+	return rows;
+}
+
+// sources on the left, the wallet in the middle, recipients on the right; a deposit address leads on to the service's own wallet
+function investigationCards(subject, book, coin, linked, labels, when) {
+	const { moves, symbol, decimals } = mainMoves(book, coin), W = 320, STEP = 130;
+	const money = (n) => units(n, decimals, 3) + ' ' + symbol;
+	const from = totals(moves, true).slice(0, 8), to = totals(moves, false).slice(0, 8), high = Math.max(from.length, to.length, 1);
+	const mid = ((high - 1) * STEP) / 2;
+	const text = (p, extra) => (labelOf(labels, p.peer) ? '**' + labelOf(labels, p.peer) + '**\n\n' : p.name ? '**' + p.name.replace(/[^\p{L}\p{N} ._@-]+/gu, ' ').slice(0, 40) + '**\n\n' : '') + code(p.peer) + (extra || '');
+	const cards = [{ text: '## ' + code(subject) + (labelOf(labels, subject) ? '\n\n' + labelOf(labels, subject) : '') + '\n\nПроверяемый кошелёк · ' + when, w: 400, x: 620, y: mid, color: '#c98b59', links: [] }];
+	const at = new Map();
+	const span = (p) => (p.n > 1 ? p.n + ' × ' : '') + money(p.sum);
+	from.forEach((p, i) => { at.set(addressKey(p.peer), cards.length); cards[0].links.push({ from: cards.length, label: span(p) }); cards.push({ text: text(p), w: W, x: 0, y: i * STEP + ((high - from.length) * STEP) / 2, color: '', links: [] }); });
+	const deposits = new Map((linked || []).map((d) => [addressKey(d.address), d]));
+	let hot = -1;
+	to.forEach((p, i) => {
+		const d = deposits.get(addressKey(p.peer)), index = cards.length;
+		cards.push({ text: text(p, d ? '\n\nдепозитный адрес' : ''), w: W, x: 1320, y: i * STEP + ((high - to.length) * STEP) / 2, color: d ? '#d6b43c' : '', links: [{ from: 0, label: span(p) }] });
+		if (!d) return;
+		if (hot < 0) { hot = cards.length; cards.push({ text: '**Общий кошелёк сервиса**\n\n' + code(d.hot), w: W, x: 1940, y: mid, color: '#7a5fd0', links: [] }); }
+		cards[hot].links.push({ from: index, label: 'пересылает' });
+		for (const s of d.senders.filter((x) => addressKey(x.peer) !== addressKey(subject)).slice(0, 4)) {
+			const known = at.get(addressKey(s.peer));
+			if (known !== undefined) { cards[index].links.push({ from: known, label: money(s.sum) }); continue; }
+			at.set(addressKey(s.peer), cards.length);
+			cards[index].links.push({ from: cards.length, label: money(s.sum) });
+			cards.push({ text: text(s, '\n\nтот же депозит'), w: W, x: 620, y: high * STEP + 60 + (cards.length % 6) * STEP, color: '#d6b43c', links: [] });
+		}
+	});
+	return cards.slice(0, 200);
+}
+
+// ---------------------------------------------------------------- what stays after the tab is closed: history, cases, labels, watched wallets
+const FRESH = 10 * 60 * 1000, KEEP = 200;
+const packRows = (rows) => rows.map((r) => ({ r: [r[0], r[1], r[2] || null, r[3] || null], seek: r.seek, peer: r.peer, media: r.media }));
+const unpackRows = (list) => list.map((p) => {
+	const r = row(p.r[0], p.r[1], p.r[2] || '', p.r[3] || undefined);
+	for (const k of ['seek', 'peer', 'media']) if (p[k]) r[k] = p[k];
+	return r;
+});
+const stamp = (at) => new Date(at).toLocaleString('ru-RU');
+async function sha256(text) {
+	const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+	return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+class Memory {
+	constructor(plugin) {
+		this.plugin = plugin;
+		this.path = (plugin.manifest && plugin.manifest.dir ? plugin.manifest.dir : '.basalt/plugins/basalt-osint') + '/history.json';
+		this.data = { entries: [], results: {}, labels: {}, cases: {}, watch: {} };
+		this.timer = null;
+	}
+	async load() {
+		try { if (await this.plugin.app.vault.adapter.exists(this.path)) Object.assign(this.data, JSON.parse(await this.plugin.app.vault.adapter.read(this.path))); }
+		catch (e) { new Notice('OSINT: история не прочиталась — ' + e.message, 7000); this.broken = true; }
+	}
+	async flush() {
+		clearTimeout(this.timer); this.timer = null;
+		// a file that could not be read is not written over
+		if (!this.broken) await this.plugin.app.vault.adapter.write(this.path, JSON.stringify(this.data));
+	}
+	save() { if (!this.timer) this.timer = setTimeout(() => this.flush().catch((e) => console.error('[osint] history', e)), 800); }
+	get keeps() { return this.plugin.data.history !== false; }
+	entry(key) { return this.data.entries.find((e) => e.key === key); }
+	record(entity) {
+		if (!this.keeps || entity.type === 'photo') return;
+		const old = this.entry(entity.key);
+		if (old) { old.at = Date.now(); this.data.entries.splice(this.data.entries.indexOf(old), 1); this.data.entries.push(old); }
+		else this.data.entries.push({ key: entity.key, type: entity.type, value: entity.value, raw: entity.raw, parent: entity.parent ? entity.parent.key : '', at: Date.now() });
+		// the oldest ones go first, but not those that belong to a case
+		const held = new Set(Object.values(this.data.cases).flatMap((c) => c.keys));
+		while (this.data.entries.length > KEEP) {
+			const i = this.data.entries.findIndex((e) => !held.has(e.key));
+			if (i < 0) break;
+			delete this.data.results[this.data.entries[i].key]; this.data.entries.splice(i, 1);
+		}
+		this.save();
+	}
+	result(key, id) { const r = (this.data.results[key] || {})[id]; return r ? { at: r.at, rows: unpackRows(r.rows), title: r.title, source: r.source } : null; }
+	put(key, check, rows) {
+		if (!this.keeps || !this.entry(key)) return;
+		(this.data.results[key] = this.data.results[key] || {})[check.id] = { at: Date.now(), title: check.title, source: check.source, rows: packRows(rows) };
+		this.save();
+	}
+	label(address, text) {
+		const k = addressKey(address);
+		if (text) this.data.labels[k] = text; else delete this.data.labels[k];
+		this.save();
+	}
+	known() { return this.data.entries.filter((e) => e.type === 'crypto').map((e) => e.value); }
+	addToCase(name, keys) {
+		const c = this.data.cases[name] || (this.data.cases[name] = { made: Date.now(), keys: [], note: '' });
+		for (const k of keys) if (!c.keys.includes(k)) c.keys.push(k);
+		this.save();
+	}
+	async wipe() {
+		const held = new Set(Object.values(this.data.cases).flatMap((c) => c.keys));
+		this.data.entries = this.data.entries.filter((e) => held.has(e.key));
+		for (const k of Object.keys(this.data.results)) if (!held.has(k)) delete this.data.results[k];
+		await this.flush();
+	}
+}
+
+async function writeFile(app, folder, name, text) {
+	await ensureFolder(app, folder);
+	const path = folder + '/' + name, file = app.vault.getAbstractFileByPath(path);
+	if (file) await app.vault.modify(file, text); else await app.vault.create(path, text);
+	return path;
+}
+
+// a case on disk: everything found with its source and time, the transfers in order, and a draft of a complaint
+async function exportCase(plugin, name, raw) {
+	const memory = plugin.memory, app = plugin.app, c = memory.data.cases[name];
+	const folder = 'OSINT/Дела/' + fileName(name), now = Date.now(), evidence = [], parts = ['# Дело: ' + code(name), '', 'Собрано ' + stamp(now) + '.'], transfers = [], wallets = [];
+	for (const key of c.keys) {
+		const e = memory.entry(key);
+		if (!e) continue;
+		parts.push('', '## ' + KINDS[e.type].label + ': ' + code(e.value));
+		for (const [id, r] of Object.entries(memory.data.results[key] || {})) {
+			const s = { title: r.title, source: r.source + ' · получено ' + stamp(r.at), rows: unpackRows(r.rows) };
+			parts.push('', sectionMarkdown(s, '###'));
+			evidence.push({ subject: e.value, check: id, title: r.title, source: r.source, at: new Date(r.at).toISOString(), rows: r.rows.map((x) => x.r) });
+		}
+		if (e.type !== 'crypto' || !COIN_OF[coinOf(e.value)]) continue;
+		const coin = coinOf(e.value);
+		wallets.push(e.value);
+		if (raw) RAW = [];
+		try {
+			const book = await ledger(coin, e.value, {}), m = mainMoves(book, coin);
+			for (const x of m.moves) transfers.push({ wallet: e.value, time: x.time, in: x.in, peer: x.peer, name: x.name, sum: units(x.amount, m.decimals, 6) + ' ' + m.symbol, url: x.url });
+			if (RAW) await writeFile(app, folder + '/сырые ответы', fileName(e.value) + '.json', JSON.stringify(RAW, null, 1));
+		} catch (err) { parts.push('', 'История переводов не получена: ' + code(err.message)); }
+		finally { RAW = null; }
+	}
+	transfers.sort((a, b) => a.time - b.time);
+	const json = JSON.stringify({ case: name, made: new Date(now).toISOString(), evidence, transfers }, null, 1);
+	await writeFile(app, folder, 'Доказательства.json', json);
+	parts.push('', '---', '', 'Контрольная сумма файла «Доказательства.json» (SHA-256): ' + code(await sha256(json)));
+	const summary = await writeFile(app, folder, 'Сводка.md', parts.join('\n') + '\n');
+	await writeFile(app, folder, 'Заявление.md', complaint(name, wallets, transfers, memory.data.labels, now));
+	return summary;
+}
+
+function complaint(name, wallets, transfers, labels, now) {
+	const lines = transfers.slice(-150).map((t) => '| ' + day(t.time) + ' | ' + code(t.wallet) + ' | ' + (t.in ? 'получил от' : 'отправил') + ' | ' + code(named(labels, t.peer, t.name)) + ' | ' + t.sum + ' | ' + (safeLink(t.url) ? '<' + t.url + '>' : '') + ' |');
+	return ['# Заявление (черновик): ' + code(name), '', 'Кому: ______', 'От кого: ______ (ФИО, контакты)', '', '## Что произошло', '', '______ (когда, кто связался, что обещали, сколько и куда вы перевели)', '',
+		'## Кошельки по делу', '', ...wallets.map((w) => '- ' + code(w) + (labelOf(labels, w) ? ' — ' + labelOf(labels, w) : '')), '',
+		'## Установлено по открытым данным блокчейна', '', 'Время в UTC. Каждую строку можно проверить по ссылке.' + (transfers.length > 150 ? ' Показаны последние 150 из ' + transfers.length + ', все — в файле «Доказательства.json».' : ''), '',
+		'| Время | Кошелёк | Действие | С кем | Сумма | Транзакция |', '|---|---|---|---|---|---|', ...lines, '',
+		'## Предположения (не доказаны)', '', '______ (например: кошельки принадлежат одному лицу, потому что пополняют один депозитный адрес)', '',
+		'## Прошу', '', 'Запросить у сервиса, которому принадлежат депозитные адреса, сведения о клиенте и приостановить вывод средств.', '', 'Дата: ' + stamp(now) + '    Подпись: ______', ''].join('\n');
+}
+
+// ---------------------------------------------------------------- windows
+class AskModal extends Modal {
+	constructor(app, title, hint, value_, done) { super(app); Object.assign(this, { title_: title, hint, value_, done }); }
+	onOpen() {
+		this.modalEl.addClass('bos-save'); this.titleEl.setText(this.title_);
+		const c = this.contentEl;
+		c.createDiv({ text: this.hint, cls: 'bos-muted' });
+		const input = c.createDiv({ cls: 'bos-field' }).createEl('input', { type: 'text', value: this.value_ || '', attr: { spellcheck: 'false' } });
+		const foot = c.createDiv({ cls: 'bos-foot-buttons' });
+		const run = async () => { this.close(); try { await this.done(input.value.trim()); } catch (e) { new Notice('OSINT: ' + e.message, 7000); } };
+		button(foot, '', 'Отмена').addEventListener('click', () => this.close());
+		button(foot, 'lucide-check', 'Готово', 'mod-cta').addEventListener('click', run);
+		input.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+		input.focus();
+	}
+	onClose() { this.contentEl.empty(); }
+}
+
+class HistoryModal extends Modal {
+	constructor(view) { super(view.app); this.view = view; }
+	onOpen() {
+		const memory = this.view.plugin.memory, c = this.contentEl, picked = new Set();
+		this.modalEl.addClass('bos-save'); this.titleEl.setText('История поиска');
+		if (!memory.data.entries.length) c.createDiv({ text: 'Пока пусто.', cls: 'bos-muted' });
+		const list = c.createDiv({ cls: 'bos-parts' });
+		for (const e of [...memory.data.entries].reverse()) {
+			const line = list.createDiv({ cls: 'bos-query' });
+			const label = line.createEl('label', { cls: 'bos-check' }), box = label.createEl('input', { type: 'checkbox' });
+			label.createSpan({ text: KINDS[e.type].label + ': ' + short(e.value) + (labelOf(memory.data.labels, e.value) ? ' · ' + labelOf(memory.data.labels, e.value) : '') + ' · ' + stamp(e.at) });
+			box.addEventListener('change', () => { if (box.checked) picked.add(e.key); else picked.delete(e.key); });
+			tool(line, 'lucide-rotate-ccw', 'Восстановить', () => { this.close(); this.view.restore([e]); });
+		}
+		const foot = c.createDiv({ cls: 'bos-foot-buttons' });
+		button(foot, 'lucide-trash-2', 'Удалить историю').addEventListener('click', async () => { await memory.wipe(); this.close(); new Notice('История удалена. То, что лежит в делах, осталось'); });
+		button(foot, 'lucide-folder-plus', 'Отмеченное в дело', 'mod-cta').addEventListener('click', () => {
+			if (!picked.size) { new Notice('Отметьте, что положить в дело'); return; }
+			this.close();
+			new AskModal(this.app, 'В дело', 'Название дела (новое или существующее)', Object.keys(memory.data.cases)[0], (n) => { if (n) { memory.addToCase(n, [...picked]); new Notice('Добавлено в дело «' + n + '»'); } }).open();
+		});
+	}
+	onClose() { this.contentEl.empty(); }
+}
+
+class CasesModal extends Modal {
+	constructor(view) { super(view.app); this.view = view; }
+	onOpen() {
+		const memory = this.view.plugin.memory, c = this.contentEl;
+		this.modalEl.addClass('bos-save'); this.titleEl.setText('Дела');
+		const draw = () => {
+			c.empty();
+			const names = Object.keys(memory.data.cases);
+			if (!names.length) c.createDiv({ text: 'Дел пока нет. Нажмите «В дело» у проверенного или отметьте записи в истории.', cls: 'bos-muted' });
+			for (const name of names) {
+				const line = c.createDiv({ cls: 'bos-query' });
+				line.createDiv({ text: name + ' · объектов: ' + memory.data.cases[name].keys.length, cls: 'bos-query-text' });
+				const acts = line.createDiv({ cls: 'bos-engines' });
+				const collect = async (raw) => {
+					this.close(); new Notice('OSINT: собираю дело «' + name + '»…', 4000);
+					try { const path = await exportCase(this.view.plugin, name, raw); savedNotice(this.app, path); } catch (e) { new Notice('Дело не собрано: ' + e.message, 7000); }
+				};
+				button(acts, 'lucide-package', 'Собрать').addEventListener('click', () => collect(false));
+				button(acts, 'lucide-archive', 'С сырыми ответами').addEventListener('click', () => collect(true));
+				button(acts, 'lucide-rotate-ccw', 'Открыть').addEventListener('click', () => { this.close(); this.view.restore(memory.data.cases[name].keys.map((k) => memory.entry(k)).filter(Boolean)); });
+				tool(acts, 'lucide-x', 'Удалить дело (файлы в папке останутся)', () => { delete memory.data.cases[name]; memory.save(); draw(); });
+			}
+		};
+		draw();
+	}
+	onClose() { this.contentEl.empty(); }
+}
+
+class WatchModal extends Modal {
+	constructor(view) { super(view.app); this.view = view; }
+	onOpen() {
+		const memory = this.view.plugin.memory, c = this.contentEl;
+		this.modalEl.addClass('bos-save'); this.titleEl.setText('Слежение за кошельками');
+		const list = c.createDiv({ cls: 'bos-parts' }), found = c.createDiv();
+		const draw = () => {
+			list.empty();
+			const all = Object.entries(memory.data.watch);
+			if (!all.length) list.createDiv({ text: 'Список пуст. Нажмите «Следить» у кошелька.', cls: 'bos-muted' });
+			for (const [address, w] of all) {
+				const line = list.createDiv({ cls: 'bos-query' });
+				line.createDiv({ text: (labelOf(memory.data.labels, address) || short(address)) + ' · проверен ' + stamp(w.checked), cls: 'bos-query-text' });
+				tool(line, 'lucide-x', 'Не следить', () => { delete memory.data.watch[address]; memory.save(); draw(); });
+			}
+		};
+		draw();
+		const go = button(c.createDiv({ cls: 'bos-foot-buttons' }), 'lucide-refresh-cw', 'Проверить новое', 'mod-cta');
+		go.addEventListener('click', async () => {
+			go.disabled = true; found.empty();
+			for (const [address, w] of Object.entries(memory.data.watch)) {
+				const coin = coinOf(address);
+				found.createDiv({ text: labelOf(memory.data.labels, address) || short(address), cls: 'bos-sub' });
+				try {
+					const m = mainMoves(await ledger(coin, address, {}), coin), fresh = m.moves.filter((x) => x.time > w.seen).reverse();
+					if (!fresh.length) found.createDiv({ text: 'Нового нет.', cls: 'bos-muted' });
+					for (const x of fresh.slice(0, 20)) found.createDiv({ text: day(x.time) + (x.in ? ' ← ' : ' → ') + units(x.amount, m.decimals, 4) + ' ' + m.symbol + ' · ' + named(memory.data.labels, short(x.peer), x.name) });
+					if (fresh.length > 20) found.createDiv({ text: 'и ещё ' + (fresh.length - 20), cls: 'bos-muted' });
+					if (fresh.length) w.seen = fresh[0].time;
+					w.checked = Date.now(); memory.save();
+				} catch (e) { found.createDiv({ text: 'Не получено: ' + e.message, cls: 'bos-err' }); }
+			}
+			go.disabled = false; draw();
+		});
+	}
+	onClose() { this.contentEl.empty(); }
+}
+
 // ---------------------------------------------------------------- the tab: panes of glass over a soft light
 // Nothing is pinned to the edges. On top float the subjects already looked up and the search line; under them the
 // subject's own pane on the left and its findings as tiles on the right; at the bottom a dock switches between themes.
@@ -3448,7 +3907,7 @@ const TABS = {
 	ip: [['place', 'Где и чьё', ['geo', 'ptr', 'net', 'routing']], ['surface', 'Порты и соседи', ['ports', 'epss', 'neighbours']], ['rep', 'Репутация', ['bl', 'tor']]],
 	email: [['main', 'Почта и утечки', ['maildomain', 'breaches']], ['who', 'Профили', ['gravatar', 'ghmail']]],
 	user: [['acc', 'Аккаунты', ['accounts', 'byhand']], ['prof', 'Профили', ['ghuser', 'keybase', 'sshkeys']]],
-	crypto: [['wallet', 'Кошелёк', ['wallet', 'account']], ['trace', 'Цепочка денег', []], ['peers', 'С кем переводы', ['peers', 'linked']], ['ops', 'Операции', ['history']], ['assets', 'Подарки и токены', ['nfts', 'tokens', 'btc']]],
+	crypto: [['wallet', 'Кошелёк', ['brief', 'wallet', 'account', 'safety']], ['trace', 'Цепочка денег', []], ['peers', 'С кем переводы', ['peers', 'linked']], ['ops', 'Операции', ['flow', 'hours', 'history']], ['assets', 'Подарки и токены', ['nfts', 'tokens', 'btc']]],
 	tx: [['main', 'Операция', ['tx']]],
 	gift: [['gift', 'Подарок', ['gift', 'giftlinks']], ['owner', 'Владелец', ['giftowner']]],
 	phone: [['main', 'Номер', ['phone', 'phonelinks']]],
@@ -3460,6 +3919,7 @@ const KEY_FACTS = { domain: [['rdap', 4], ['dns', 3], ['standing', 1]], ip: [['g
 const START = ['crypto', 'gift', 'tx', 'user', 'email', 'phone', 'domain', 'ip', 'photo'];
 const DOCK_ICONS = { summary: 'lucide-sparkles', net: 'lucide-network', mail: 'lucide-mail', names: 'lucide-signature', history: 'lucide-history', site: 'lucide-activity', audit: 'lucide-shield-check', place: 'lucide-map-pin', surface: 'lucide-server', rep: 'lucide-shield-alert', main: 'lucide-list', who: 'lucide-contact', acc: 'lucide-users', prof: 'lucide-id-card', wallet: 'lucide-wallet', trace: 'lucide-route', peers: 'lucide-arrow-left-right', ops: 'lucide-list-ordered', assets: 'lucide-gift', gift: 'lucide-gift', owner: 'lucide-user-round', search: 'lucide-search' };
 // tiles that need the whole width
+const QUICK = new Set(['brief', 'account', 'wallet', 'dns', 'rdap', 'geo', 'ptr', 'maildomain', 'breaches', 'accounts', 'ghuser', 'phone', 'tx', 'gift']);
 const WIDE = new Set(['gallery', 'peers', 'timeline', 'accounts', 'gift', 'names']);
 const trimmed = (s, n) => (s.length > n ? s.slice(0, Math.ceil(n / 2)) + '…' + s.slice(-Math.floor(n / 2) + 1) : s);
 
@@ -3485,7 +3945,10 @@ class OsintView extends ItemView {
 		this.searchButton = tool(right, 'lucide-search', 'Искать другое', () => this.openSearch());
 		tool(right, 'lucide-image', 'Метаданные фото', () => this.picker.click());
 		tool(right, 'lucide-file-up', 'Импорт отчёта OSINT (.txt)', () => new ImportModal(this.plugin).open());
-		this.clearButton = tool(right, 'lucide-eraser', 'Забыть всё проверенное', () => this.clearCase());
+		tool(right, 'lucide-history', 'История поиска', () => new HistoryModal(this).open());
+		tool(right, 'lucide-folder', 'Дела', () => new CasesModal(this).open());
+		tool(right, 'lucide-eye', 'Слежение', () => new WatchModal(this).open());
+		this.clearButton = tool(right, 'lucide-eraser', 'Очистить экран (история останется)', () => this.clearCase());
 
 		this.stage = root.createDiv({ cls: 'bx-stage' });
 
@@ -3534,11 +3997,23 @@ class OsintView extends ItemView {
 		document.addEventListener('paste', onPaste, true);
 		this.register(() => document.removeEventListener('paste', onPaste, true));
 		this.home();
+		// what was looked up last time comes back as it was, without asking anybody again
+		if (this.plugin.memory.keeps && this.plugin.memory.data.entries.length) { this.restore(this.plugin.memory.data.entries.slice(-12)); this.home(); }
 	}
 
 	async onClose() { for (const e of this.entities.values()) this.forget(e); }
 	forget(e) { e.alive = false; if (e.blob) { URL.revokeObjectURL(e.blob); e.blob = ''; } if (e.trace && e.trace.trail) e.trace.trail.stopped = true; }
 
+	restore(entries) {
+		let last = null;
+		for (const e of entries) {
+			let entity = this.entities.get(e.key);
+			if (!entity) entity = this.make(e.key, e.raw, { type: e.type, value: e.value }, this.entities.get(e.parent) || null, true);
+			last = entity;
+		}
+		if (last) this.show(last);
+	}
+	context() { return { keys: this.plugin.data.keys, labels: this.plugin.memory.data.labels, known: this.plugin.memory.known() }; }
 	showKind() {
 		const { type } = detect(this.input.value);
 		this.kind.setText(type === 'empty' ? '' : KINDS[type].label);
@@ -3647,10 +4122,11 @@ class OsintView extends ItemView {
 	}
 
 	// ---------- one subject ----------
-	make(key, raw, found, parent) {
+	make(key, raw, found, parent, restored) {
 		const type = found.type, value_ = found.value;
-		const entity = { key, raw, type, value: value_, parent: parent || null, origin: null, alive: true, sections: new Map(), total: 0, done: 0, tab: 'summary', tabs: new Map(), picture: '', ctx: { keys: this.plugin.data.keys } };
+		const entity = { key, raw, type, value: value_, parent: parent || null, origin: null, alive: true, sections: new Map(), total: 0, done: 0, tab: 'summary', tabs: new Map(), picture: '', restored: !!restored, ctx: this.context() };
 		this.entities.set(key, entity);
+		if (!restored) this.plugin.memory.record(entity);
 		// the drawers of rows see the subject they draw for, not whatever happens to be open
 		entity.face_ = { subject: value_, plugin: this.plugin, lookup: (t) => this.lookup(t, entity), graph: (rows) => this.graph(rows, entity), trailToBoard: (trail) => this.trailToBoard(trail, entity), saveRows: (title, source, rows) => this.saveRows(entity, title, source, rows) };
 
@@ -3672,6 +4148,7 @@ class OsintView extends ItemView {
 		entity.quick = button(acts, 'lucide-corner-down-right', 'Туда же');
 		entity.quick.addEventListener('click', () => this.saveSame(entity));
 		this.showQuick(entity);
+		this.caseActs(entity, side.createDiv({ cls: 'bx-acts' }));
 		entity.originBar = side.createDiv();
 
 		entity.scroll = page.createDiv({ cls: 'bx-scroll' });
@@ -3702,6 +4179,49 @@ class OsintView extends ItemView {
 		this.pickTab(entity, entity.tab);
 		this.progress(entity);
 		return entity;
+	}
+
+	caseActs(entity, acts) {
+		const memory = this.plugin.memory;
+		const add = (icon_, text, run) => button(acts, icon_, text).addEventListener('click', run);
+		add('lucide-folder-plus', 'В дело', () => new AskModal(this.app, 'В дело', 'Название дела (новое или существующее). Найденное из этого объекта пойдёт вместе с ним', Object.keys(memory.data.cases)[0], (name) => {
+			if (!name) return;
+			memory.record(entity);
+			const keys = [entity.key], walk = (p) => { for (const e of this.entities.values()) if (e.parent === p) { keys.push(e.key); walk(e); } };
+			walk(entity);
+			memory.addToCase(name, keys);
+			new Notice('Добавлено в дело «' + name + '»: ' + keys.length);
+		}).open());
+		if (entity.type !== 'crypto') return;
+		const coin = coinOf(entity.value);
+		add('lucide-tag', 'Метка', () => new AskModal(this.app, 'Метка адреса', 'Например: «касса», «мой», «мошенник». Пустое поле убирает метку', labelOf(memory.data.labels, entity.value), (text) => {
+			memory.label(entity.value, text);
+			new Notice(text ? 'Метка сохранена. Обновите раздел, чтобы увидеть её в нём' : 'Метка убрана');
+		}).open());
+		if (!COIN_OF[coin]) return;
+		add('lucide-eye', 'Следить', () => { memory.data.watch[entity.value] = { seen: Math.floor(Date.now() / 1000), checked: Date.now() }; memory.save(); new Notice('Добавлено в слежение'); });
+		add('lucide-git-compare', 'Сравнить', () => new AskModal(this.app, 'Сравнить кошельки', 'Адрес второго кошелька той же сети', '', async (other) => {
+			const second = detect(other);
+			if (second.type !== 'crypto' || coinOf(second.value) !== coin) throw new Error('нужен адрес той же сети');
+			new Notice('OSINT: сравниваю…');
+			const rows = compareRows(entity.value, await bookOf(entity.ctx, coin, entity.value), second.value, await ledger(coin, second.value, {}), coin, memory.data.labels);
+			const c = { id: 'compare-' + second.value, title: 'Сравнение с ' + short(second.value), source: 'по истории переводов', run: async () => rows };
+			memory.put(entity.key, c, rows);
+			await this.section(entity, 'summary', c);
+			this.pickTab(entity, 'summary');
+		}).open());
+		const graph = button(acts, 'lucide-workflow', 'Граф расследования');
+		graph.addEventListener('click', async () => {
+			if (!boardsReady()) { new Notice('Нужна более новая версия Basalt'); return; }
+			graph.disabled = true;
+			new Notice('OSINT: строю граф…');
+			try {
+				const book = await bookOf(entity.ctx, coin, entity.value), linked = coin === 'TON' ? await tonDeposits(entity.ctx, entity.value) : [];
+				const path = await this.newBoard('Расследование ' + entity.value.slice(0, 16));
+				await window.__bsBoard.append(path, investigationCards(entity.value, book, coin, linked, memory.data.labels, new Date().toLocaleString('ru-RU')), { layout: 'free' });
+			} catch (e) { new Notice('Граф не создан: ' + e.message, 6000); }
+			graph.disabled = false;
+		});
 	}
 
 	addTab(entity, id, title) {
@@ -3769,7 +4289,9 @@ class OsintView extends ItemView {
 		entity.sections.set(c.title, section);
 		entity.tabs.get(tab).sections.push(section);
 		entity.total++;
-		const load = async () => {
+		const load = async (forced) => {
+			const memory = this.plugin.memory, hit = forced ? null : memory.result(entity.key, c.id);
+			const cached = hit && (entity.restored || Date.now() - hit.at < FRESH) ? hit : null;
 			card.body.empty(); card.tools.empty(); card.count.setText('');
 			const wait = card.body.createDiv({ cls: 'bos-wait', attr: { role: 'status', 'aria-label': 'Загружается' } });
 			for (let i = 0; i < 3; i++) wait.createDiv();
@@ -3777,14 +4299,16 @@ class OsintView extends ItemView {
 			card.el.classList.remove('is-clipped', 'is-whole'); if (card.more) { card.more.remove(); card.more = null; }
 			this.progress(entity);
 			let rows = [], error = '';
-			try { rows = await c.run(entity.value, entity.ctx); } catch (e) { error = e.message || String(e); }
+			if (cached) rows = cached.rows;
+			else if (entity.restored && !forced) error = 'в прошлый раз не получено';
+			else try { rows = await c.run(entity.value, entity.ctx); memory.put(entity.key, c, rows); } catch (e) { error = e.message || String(e); }
 			if (!entity.alive) return false;
 			data.rows = rows; data.error = error; data.ready = true;
 			card.body.empty();
 			if (error) {
 				const line = card.body.createDiv({ cls: 'bos-fail' });
 				line.createSpan({ text: 'Не получено: ' + error, cls: 'bos-err' });
-				button(line, 'lucide-rotate-cw', 'Повторить').addEventListener('click', async () => { entity.done--; if (await load()) { entity.done++; this.progress(entity); } });
+				button(line, 'lucide-rotate-cw', 'Повторить').addEventListener('click', async () => { entity.done--; entity.ctx = this.context(); if (await load(true)) { entity.done++; this.progress(entity); } });
 			} else if (!rows.length) { card.body.createDiv({ text: 'Ничего не найдено.', cls: 'bos-muted' }); card.el.classList.add('is-empty'); }
 			else {
 				const found = c.draw === 'accounts' ? rows.filter((r) => r[1] === STATE.yes).length : c.draw === 'names' ? rows.filter((r) => r[0] === 'Имя').length : rows.length;
@@ -3794,9 +4318,16 @@ class OsintView extends ItemView {
 				if (!entity.picture && this.plugin.data.images !== false) this.showFace(entity, pictureOf(rows));
 			}
 			tool(card.tools, 'lucide-save', 'Сохранить только этот раздел', () => this.saveDialog(entity, [data]));
+			tool(card.tools, 'lucide-rotate-cw', cached ? 'Обновить (данные от ' + stamp(cached.at) + ')' : 'Обновить', async () => { entity.done--; entity.ctx = this.context(); if (await load(true)) { entity.done++; this.progress(entity); } });
 			if (entity === this.current) this.fitTiles(entity);
 			return true;
 		};
+		// quick mode: only the first look is taken at once, the rest wait for a press
+		if (this.plugin.data.quick && !entity.restored && !QUICK.has(c.id) && !this.plugin.memory.result(entity.key, c.id)) {
+			entity.total--;
+			button(card.body, 'lucide-download', 'Загрузить').addEventListener('click', async () => { entity.total++; if (await load()) { entity.done++; this.progress(entity); } });
+			return;
+		}
 		if (await load()) { entity.done++; this.progress(entity); }
 	}
 
@@ -4129,7 +4660,10 @@ function registerApi(plugin) {
 class OsintPlugin extends Plugin {
 	async onload() {
 		const saved = (await this.loadData()) || {};
-		this.data = { keys: Object.assign({}, saved.keys), last: saved.last || null, images: saved.images !== false };
+		this.data = { keys: Object.assign({}, saved.keys), last: saved.last || null, images: saved.images !== false, history: saved.history !== false, quick: !!saved.quick };
+		this.memory = new Memory(this);
+		await this.memory.load();
+		this.register(() => { if (this.memory.timer) this.memory.flush().catch(() => {}); });
 		Object.assign(KEYS, this.data.keys);
 		this.registerView(VIEW, (leaf) => new OsintView(leaf, this));
 		registerApi(this);
@@ -4162,7 +4696,7 @@ class OsintPlugin extends Plugin {
 		await this.saveData(this.data);
 	}
 
-	// only where and how the last result was saved: never what was searched for
+	// where and how the last result was saved
 	async remember(d) {
 		this.data.last = { to: d.to, folder: d.folder, target: d.target, single: d.single, attach: d.attach, open: d.open };
 		await this.saveData(this.data);
@@ -4231,4 +4765,4 @@ class OsintPlugin extends Plugin {
 }
 
 module.exports = OsintPlugin;
-module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, MoneyTrail, flowsOf, assetsOf, chainRows, trailLayout, trailCards, utxoLedger, tonLedger, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, isService, depositOf, withoutDust, sherlockToData, expandRoles, identifiersOf, organise, peopleCards, cleanRows, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };
+module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, MoneyTrail, flowsOf, assetsOf, chainRows, trailLayout, trailCards, utxoLedger, tonLedger, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, addressKey, briefRows, flowRows, hourRows, safetyRows, compareRows, investigationCards, complaint, lookalikesOf, packRows, unpackRows, Memory, isService, depositOf, withoutDust, sherlockToData, expandRoles, identifiersOf, organise, peopleCards, cleanRows, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };

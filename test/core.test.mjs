@@ -395,3 +395,18 @@ test('a domain that only contains "bank" is not a service; dust is hidden; a dep
   assert.deepEqual(dep.senders.map((s) => s.peer), ['a', 'b']);
   assert.equal(core.depositOf('x', [move('a', true, 10000000000n), move('h1', false, 5000000000n), move('h2', false, 4000000000n)]), null);
 });
+
+test('wallet history: summary, money passing through, look-alike addresses, labels across spellings', () => {
+  const asset = { id: 'TON', symbol: 'TON', decimals: 9 }, m = (time, inn, peer, amount) => ({ time, in: inn, peer, name: '', scam: false, asset, amount, url: '' });
+  const book = { cut: false, scam: false, list: [m(1000, true, 'src', 5000000000n), m(1300, false, 'dst', 4900000000n), m(1400, true, 'spam', 1n)] };
+  const brief = core.briefRows(book, 'TON', {});
+  assert.ok(brief.some((r) => r[0] === 'Пришло' && r[1].startsWith('5 TON')));
+  assert.ok(brief.some((r) => r[0] === 'Транзит') && brief.some((r) => r[0] === 'Спам'));
+  assert.match(core.flowRows(book, 'TON', { src: 'касса' })[0][1], /\[касса\].*через 5 мин/);
+  assert.equal(core.lookalikesOf('UQABcdef1111zzzz', ['UQABxxxxxxxxzzzz', 'UQABcd999999zzzz']).length, 1);
+  assert.equal(core.addressKey('EQDAU_LLUgiUcES5-FjDt1ai0Wl1NqshmeS1oNWG7EATrwwR'), '0:c053f2cb5208947044b9f858c3b756a2d1697536ab2199e4b5a0d586ec4013af');
+  assert.equal(core.addressKey('UQDAU_LLUgiUcES5-FjDt1ai0Wl1NqshmeS1oNWG7EATr1HU'), '0:c053f2cb5208947044b9f858c3b756a2d1697536ab2199e4b5a0d586ec4013af');
+  assert.ok(core.investigationCards('me', book, 'TON', [], {}, 'now').length === 3);
+  const rows = [Object.assign(['a', 'b', undefined, undefined], { seek: 'x' })];
+  assert.equal(core.unpackRows(JSON.parse(JSON.stringify(core.packRows(rows))))[0].seek, 'x');
+});

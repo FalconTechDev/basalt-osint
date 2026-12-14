@@ -146,10 +146,21 @@ async function tonNftRows(ctx, v) {
 	return rows;
 }
 
-// the last operations, fetched once for both cards
+// the history, up to TON_PAGES hundreds of operations, fetched once for all cards
+const TON_PAGES = 6;
 function tonEvents(ctx, v) {
 	if (!ctx.events) {
-		ctx.events = (async () => { const a = await tonAddress(ctx, v); const me = tonOk(await tonGet('accounts/' + enc(a))).address; return { me, events: tonOk(await tonGet('accounts/' + enc(a) + '/events?limit=100')).events || [] }; })();
+		ctx.events = (async () => {
+			const a = await tonAddress(ctx, v), account = tonOk(await tonGet('accounts/' + enc(a))), events = [];
+			let before = '';
+			for (let page = 0; page < TON_PAGES; page++) {
+				const j = tonOk(await tonGet('accounts/' + enc(a) + '/events?limit=100' + before));
+				events.push(...(j.events || []));
+				if ((j.events || []).length < 100 || !j.next_from) return { me: account.address, account, events, cut: false };
+				before = '&before_lt=' + enc(String(j.next_from));
+			}
+			return { me: account.address, account, events, cut: true };
+		})();
 		ctx.events.catch(() => { ctx.events = null; });
 	}
 	return ctx.events;
@@ -188,17 +199,22 @@ function depositOf(address, moves) {
 	for (const m of coins) if (m.in && m.amount >= 500000000n && m.peer !== address) { const s = senders.get(m.peer) || { peer: m.peer, name: m.name, sum: 0n }; s.sum += m.amount; senders.set(m.peer, s); }
 	return { address, hot: targets[0], hotName: out[0].name, senders: [...senders.values()] };
 }
-async function tonLinkedRows(ctx, v) {
-	const { me, events } = await tonEvents(ctx, v), self = tonFriendly(me);
+async function tonDeposits(ctx, v) {
+	const { me, events } = await tonEvents(ctx, v), found = [];
 	const paid = tally(withoutDust(tonMoves(me, events)).kept).filter((p) => p.outSum >= 500000000n && !p.scam).sort((a, b) => (b.outSum > a.outSum ? 1 : -1)).slice(0, 6);
-	const rows = [];
 	for (const p of paid) {
 		const account = tonOk(await tonGet('accounts/' + enc(p.peer))), theirs = tonOk(await tonGet('accounts/' + enc(p.peer) + '/events?limit=100')).events || [];
 		// a wallet with a long history is a person or a service of its own, not an address made for one client
 		if (theirs.length >= 100) continue;
 		const d = depositOf(p.peer, tonMoves(account.address, theirs));
-		if (!d) continue;
-		rows.push(row('Депозитный адрес', p.peer + ' · всё пересылает на ' + (d.hotName || d.hot), tonLink(p.peer), 'warn'));
+		if (d) found.push(d);
+	}
+	return found;
+}
+async function tonLinkedRows(ctx, v) {
+	const self = tonFriendly((await tonEvents(ctx, v)).me), rows = [];
+	for (const d of await tonDeposits(ctx, v)) {
+		rows.push(row('Депозитный адрес', d.address + ' · всё пересылает на ' + (d.hotName || d.hot), tonLink(d.address), 'warn'));
 		for (const s of d.senders.filter((x) => x.peer !== self)) {
 			const r = row('Пополняет тот же адрес', (s.name ? s.name + ' · ' : '') + s.peer + ' · ' + units(s.sum, 9) + ' TON', tonLink(s.peer), 'warn');
 			r.seek = s.peer;
@@ -210,7 +226,7 @@ async function tonLinkedRows(ctx, v) {
 }
 async function tonHistoryRows(ctx, v) {
 	const { me, events } = await tonEvents(ctx, v), d = withoutDust(tonMoves(me, events));
-	const rows = d.kept.slice(0, 80).map((m) => {
+	const rows = d.kept.slice(0, 300).map((m) => {
 		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + short(m.item) : m.type);
 		const r = row(day(m.time), (m.in ? '← получено ' : '→ отправлено ') + what + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.comment ? ' · «' + clip(m.comment, 90) + '»' : ''), tonLink(m.peer), m.scam ? 'warn' : undefined);
 		r.seek = m.peer;
@@ -393,7 +409,20 @@ async function ethAccountRows(a) {
 	return rows;
 }
 function ethTxs(ctx, a) {
-	if (!ctx.txs) { ctx.txs = get(ETH_API + 'addresses/' + enc(a) + '/transactions').then((r) => expect(r).items || []); ctx.txs.catch(() => { ctx.txs = null; }); }
+	if (!ctx.txs) {
+		ctx.txs = (async () => {
+			const all = [];
+			let next = '';
+			for (let page = 0; page < 6; page++) {
+				const j = expect(await get(ETH_API + 'addresses/' + enc(a) + '/transactions' + next));
+				all.push(...(j.items || []));
+				if (!j.next_page_params) break;
+				next = '?' + Object.entries(j.next_page_params).map(([k, v]) => enc(k) + '=' + enc(v === null ? 'null' : String(v))).join('&');
+			}
+			return all;
+		})();
+		ctx.txs.catch(() => { ctx.txs = null; });
+	}
 	return ctx.txs;
 }
 function ethMoves(a, txs) {
@@ -428,7 +457,15 @@ async function tronAccountRows(a) {
 }
 async function tronTransfers(ctx, a) {
 	if (!ctx.txs) {
-		ctx.txs = get('https://apilist.tronscanapi.com/api/filter/trc20/transfers?relatedAddress=' + enc(a) + '&limit=50&start=0').then((r) => expect(r).token_transfers || []);
+		ctx.txs = (async () => {
+			const all = [];
+			for (let start = 0; start < 300; start += 50) {
+				const list = expect(await get('https://apilist.tronscanapi.com/api/filter/trc20/transfers?relatedAddress=' + enc(a) + '&limit=50&start=' + start)).token_transfers || [];
+				all.push(...list);
+				if (list.length < 50) break;
+			}
+			return all;
+		})();
 		ctx.txs.catch(() => { ctx.txs = null; });
 	}
 	return ctx.txs;
@@ -491,12 +528,24 @@ async function txRows(hash) {
 
 // ---------------------------------------------------------------- which wallet checks apply
 function walletChecks(coin) {
+	const list = walletChecksOf(coin);
+	if (!COIN_OF[coin]) return list;
+	const read = (id, title, make, draw) => check(id, title, 'по истории переводов', async (v, ctx) => make(await bookOf(ctx, coin, v), v, ctx), draw);
+	return [
+		read('brief', 'Что нашлось', (b, v, ctx) => briefRows(b, coin, ctx.labels)),
+		read('safety', 'Проверка перед переводом', (b, v, ctx) => safetyRows(v, b, coin, ctx.labels, ctx.known)),
+		...list,
+		read('flow', 'Пришло и ушло дальше', (b, v, ctx) => flowRows(b, coin, ctx.labels)),
+		read('hours', 'Часы активности', (b) => hourRows(b, coin)),
+	];
+}
+function walletChecksOf(coin) {
 	const mk = (id, title, source, run, draw) => check(id, title, source, run, draw);
 	const first = mk('wallet', 'Адрес', 'считается на этом компьютере', async (v) => walletRows(v));
 	if (coin === 'TON') return [
 		mk('account', 'Кошелёк', 'tonapi.io', (v, ctx) => tonAccountRows(ctx, v), 'stats'),
 		mk('nfts', 'Подарки Telegram и NFT', 'tonapi.io', (v, ctx) => tonNftRows(ctx, v), 'gallery'),
-		mk('peers', 'С кем были переводы', 'по последним 100 событиям, tonapi.io', (v, ctx) => tonPeerRows(ctx, v), 'peers'),
+		mk('peers', 'С кем были переводы', 'по истории до 600 событий, tonapi.io', (v, ctx) => tonPeerRows(ctx, v), 'peers'),
 		mk('history', 'Операции', 'tonapi.io', (v, ctx) => tonHistoryRows(ctx, v), 'timeline'),
 		mk('linked', 'Связанные кошельки', 'общие депозитные адреса, tonapi.io', (v, ctx) => tonLinkedRows(ctx, v)),
 		mk('tokens', 'Токены', 'tonapi.io', (v, ctx) => tonTokenRows(ctx, v), 'tokens'),

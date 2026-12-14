@@ -2,7 +2,10 @@
 class OsintPlugin extends Plugin {
 	async onload() {
 		const saved = (await this.loadData()) || {};
-		this.data = { keys: Object.assign({}, saved.keys), last: saved.last || null, images: saved.images !== false };
+		this.data = { keys: Object.assign({}, saved.keys), last: saved.last || null, images: saved.images !== false, history: saved.history !== false, quick: !!saved.quick };
+		this.memory = new Memory(this);
+		await this.memory.load();
+		this.register(() => { if (this.memory.timer) this.memory.flush().catch(() => {}); });
 		Object.assign(KEYS, this.data.keys);
 		this.registerView(VIEW, (leaf) => new OsintView(leaf, this));
 		registerApi(this);
@@ -35,7 +38,7 @@ class OsintPlugin extends Plugin {
 		await this.saveData(this.data);
 	}
 
-	// only where and how the last result was saved: never what was searched for
+	// where and how the last result was saved
 	async remember(d) {
 		this.data.last = { to: d.to, folder: d.folder, target: d.target, single: d.single, attach: d.attach, open: d.open };
 		await this.saveData(this.data);
@@ -104,4 +107,4 @@ class OsintPlugin extends Plugin {
 }
 
 module.exports = OsintPlugin;
-module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, MoneyTrail, flowsOf, assetsOf, chainRows, trailLayout, trailCards, utxoLedger, tonLedger, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, isService, depositOf, withoutDust, sherlockToData, expandRoles, identifiersOf, organise, peopleCards, cleanRows, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };
+module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, MoneyTrail, flowsOf, assetsOf, chainRows, trailLayout, trailCards, utxoLedger, tonLedger, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, addressKey, briefRows, flowRows, hourRows, safetyRows, compareRows, investigationCards, complaint, lookalikesOf, packRows, unpackRows, Memory, isService, depositOf, withoutDust, sherlockToData, expandRoles, identifiersOf, organise, peopleCards, cleanRows, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };
