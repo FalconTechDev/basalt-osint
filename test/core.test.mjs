@@ -410,3 +410,11 @@ test('wallet history: summary, money passing through, look-alike addresses, labe
   const rows = [Object.assign(['a', 'b', undefined, undefined], { seek: 'x' })];
   assert.equal(core.unpackRows(JSON.parse(JSON.stringify(core.packRows(rows))))[0].seek, 'x');
 });
+
+test('names of a wallet are followed with their origin, and only the blockchain ones are certain', async () => {
+  const walk = await core.nameWalk('addr', { names: async () => ['holder'], page: async () => ({ name: 'nick_two', about: 'see @third_one' }), sites: async (n) => (n === 'nick_two' ? [{ site: 'GitHub', url: 'https://github.com/nick_two' }] : []), github: async () => [] });
+  assert.deepEqual(walk.nicks.map((n) => n.nick), ['holder', 'nick_two', 'third_one']);
+  assert.equal(walk.finds.filter((f) => f.sure).length, 1);
+  assert.ok(core.nameRows(walk).some((r) => r[1].includes('через название страницы @holder')));
+  assert.equal(core.nameCards('addr', walk, 'now').length, walk.finds.length + 1);
+});

@@ -3667,6 +3667,71 @@ function investigationCards(subject, book, coin, linked, labels, when) {
 	return cards.slice(0, 200);
 }
 
+// ---------------------------------------------------------------- following the names a wallet holds, two steps and no further
+const NICK = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
+const mentions = (text) => [...String(text || '').matchAll(/(?:@|t\.me\/)([A-Za-z][A-Za-z0-9_]{3,31})/g)].map((m) => m[1]);
+
+// finds: {from, name, what, url, sure}. `sure` is what the blockchain itself says; the rest only shares a spelling
+async function nameWalk(address, read) {
+	const finds = [], nicks = new Map(), add = (from, name, what, url, sure) => finds.push({ from, name, what, url, sure: !!sure });
+	const want = (nick, from) => { const k = nick.toLowerCase(); if (NICK.test(nick) && !nicks.has(k) && nicks.size < 6) nicks.set(k, { nick, from }); };
+	for (const h of await read.names(address)) {
+		const domain = /\.ton$/i.test(h);
+		add('', domain ? h : '@' + h, domain ? 'домен кошелька' : 'имя Telegram на кошельке', domain ? tonLink(address) : 'https://t.me/' + enc(h), true);
+		if (domain) { want(h.slice(0, -4), h); continue; }
+		want(h, '@' + h);
+		const page = await read.page(h);
+		if (!page) continue;
+		const about = page.about && !/^You can (contact|view)/i.test(page.about) ? clip(page.about, 200) : '';
+		if (page.name || about) add('@' + h, page.name || '—', 'страница t.me/' + h + (about ? ' · «' + about + '»' : ''), 'https://t.me/' + enc(h));
+		want(String(page.name || '').trim(), 'название страницы @' + h);
+		for (const m of mentions(about)) want(m, 'описание @' + h);
+	}
+	for (const { nick, from } of nicks.values()) {
+		for (const s of await read.sites(nick)) add(from, s.site + ' · ' + nick, 'возможный профиль', s.url);
+		const git = await read.github(nick);
+		for (const [what, value] of git) add('GitHub · ' + nick, value, 'из профиля GitHub: ' + what, /^https?:/i.test(value) ? value : '');
+	}
+	return { finds, nicks: [...nicks.values()] };
+}
+
+const liveNames = {
+	async names(address) {
+		const a = enc(address), nfts = await tonGet('accounts/' + a + '/nfts?limit=200&indirect_ownership=true'), back = await tonGet('accounts/' + a + '/dns/backresolve');
+		const all = walletNames((nfts.json && nfts.json.nft_items) || []);
+		for (const d of (back.json && back.json.domains) || []) all.push(d.replace(/\.t\.me$/i, ''));
+		return [...new Set(all)].slice(0, 5);
+	},
+	async page(user) {
+		const r = await get('https://t.me/' + enc(user), { Accept: 'text/html' }).catch(() => null);
+		return r && r.status === 200 ? telegramPage(r.text) : null;
+	},
+	sites: async (nick) => (await pool(SITES.filter((s) => s.n !== 'Telegram'), 8, (s) => checkSite(s, nick))).filter((r) => r.state === 'yes'),
+	async github(nick) {
+		const r = await get('https://api.github.com/users/' + enc(nick)).catch(() => null), j = r && r.status === 200 && r.json;
+		return j ? [['сайт', j.blog], ['Twitter', j.twitter_username && '@' + j.twitter_username], ['о себе', j.bio], ['место', j.location]].filter((x) => x[1]).map(([k, v]) => [k, clip(v, 200)]) : [];
+	},
+};
+
+function nameRows(walk) {
+	const rows = walk.finds.map((f) => row(f.sure ? 'В блокчейне' : 'Возможно', f.name + ' · ' + f.what + (f.from ? ' (нашлось через ' + f.from + ')' : ''), f.url, f.sure ? undefined : 'warn'));
+	if (!rows.length) return [row('Итог', 'на кошельке нет открытых имён Telegram и доменов: идти не от чего')];
+	rows.push(row('Что это значит', 'Совпадение ника не доказывает, что это тот же человек. Доказаны только строки «В блокчейне»'));
+	return rows;
+}
+
+function nameCards(address, walk, when) {
+	const cards = [{ text: '## ' + code(address) + '\n\nИмена кошелька · ' + when, w: 400, x: 0, y: 0, color: '#c98b59', links: [] }];
+	const at = new Map(), rows = [0, 0, 0];
+	for (const f of walk.finds.slice(0, 60)) {
+		// the column says how far from the wallet the find is
+		const owner = f.from ? [...at.entries()].find(([k]) => f.from.includes(k)) : null, depth = !f.from ? 0 : owner && owner[1].depth === 0 ? 1 : 2;
+		if (!at.has(f.name)) at.set(f.name, { i: cards.length, depth });
+		cards.push({ text: '**' + f.name.replace(/[^\p{L}\p{N} ._@·:\/-]+/gu, ' ').slice(0, 80) + '**\n\n' + code(f.what), w: 320, x: 520 + depth * 440, y: rows[depth]++ * 150, color: f.sure ? '' : '#d6b43c', links: [{ from: owner ? owner[1].i : 0, label: f.sure ? '' : 'возможно' }] });
+	}
+	return cards;
+}
+
 // ---------------------------------------------------------------- what stays after the tab is closed: history, cases, labels, watched wallets
 const FRESH = 10 * 60 * 1000, KEEP = 200;
 const packRows = (rows) => rows.map((r) => ({ r: [r[0], r[1], r[2] || null, r[3] || null], seek: r.seek, peer: r.peer, media: r.media }));
@@ -4210,6 +4275,24 @@ class OsintView extends ItemView {
 			await this.section(entity, 'summary', c);
 			this.pickTab(entity, 'summary');
 		}).open());
+		if (coin === 'TON') {
+			const walk = button(acts, 'lucide-footprints', 'Пройти по именам');
+			walk.addEventListener('click', async () => {
+				walk.disabled = true;
+				new Notice('OSINT: иду по именам кошелька, это может занять минуту…', 6000);
+				try {
+					const found = await nameWalk(entity.value, liveNames), rows = nameRows(found);
+					const c = { id: 'names-walk', title: 'Путь по именам', source: 'TonAPI, t.me и сайты из проверки ника', run: async () => rows };
+					memory.put(entity.key, c, rows);
+					const old = entity.sections.get(c.title);
+					if (old) { old.card.el.remove(); entity.sections.delete(c.title); const t = entity.tabs.get(old.tab); t.sections.splice(t.sections.indexOf(old), 1); entity.total--; entity.done--; }
+					await this.section(entity, 'summary', c);
+					this.pickTab(entity, 'summary');
+					if (boardsReady() && found.finds.length) await window.__bsBoard.append(await this.newBoard('Имена ' + entity.value.slice(0, 16)), nameCards(entity.value, found, new Date().toLocaleString('ru-RU')), { layout: 'free' });
+				} catch (e) { new Notice('Не получилось пройти по именам: ' + e.message, 7000); }
+				walk.disabled = false;
+			});
+		}
 		const graph = button(acts, 'lucide-workflow', 'Граф расследования');
 		graph.addEventListener('click', async () => {
 			if (!boardsReady()) { new Notice('Нужна более новая версия Basalt'); return; }
@@ -4765,4 +4848,4 @@ class OsintPlugin extends Plugin {
 }
 
 module.exports = OsintPlugin;
-module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, MoneyTrail, flowsOf, assetsOf, chainRows, trailLayout, trailCards, utxoLedger, tonLedger, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, addressKey, briefRows, flowRows, hourRows, safetyRows, compareRows, investigationCards, complaint, lookalikesOf, packRows, unpackRows, Memory, isService, depositOf, withoutDust, sherlockToData, expandRoles, identifiersOf, organise, peopleCards, cleanRows, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };
+module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, MoneyTrail, flowsOf, assetsOf, chainRows, trailLayout, trailCards, utxoLedger, tonLedger, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, addressKey, briefRows, flowRows, hourRows, safetyRows, compareRows, investigationCards, complaint, lookalikesOf, nameWalk, nameRows, nameCards, liveNames, packRows, unpackRows, Memory, isService, depositOf, withoutDust, sherlockToData, expandRoles, identifiersOf, organise, peopleCards, cleanRows, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };

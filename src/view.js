@@ -310,6 +310,24 @@ class OsintView extends ItemView {
 			await this.section(entity, 'summary', c);
 			this.pickTab(entity, 'summary');
 		}).open());
+		if (coin === 'TON') {
+			const walk = button(acts, 'lucide-footprints', 'Пройти по именам');
+			walk.addEventListener('click', async () => {
+				walk.disabled = true;
+				new Notice('OSINT: иду по именам кошелька, это может занять минуту…', 6000);
+				try {
+					const found = await nameWalk(entity.value, liveNames), rows = nameRows(found);
+					const c = { id: 'names-walk', title: 'Путь по именам', source: 'TonAPI, t.me и сайты из проверки ника', run: async () => rows };
+					memory.put(entity.key, c, rows);
+					const old = entity.sections.get(c.title);
+					if (old) { old.card.el.remove(); entity.sections.delete(c.title); const t = entity.tabs.get(old.tab); t.sections.splice(t.sections.indexOf(old), 1); entity.total--; entity.done--; }
+					await this.section(entity, 'summary', c);
+					this.pickTab(entity, 'summary');
+					if (boardsReady() && found.finds.length) await window.__bsBoard.append(await this.newBoard('Имена ' + entity.value.slice(0, 16)), nameCards(entity.value, found, new Date().toLocaleString('ru-RU')), { layout: 'free' });
+				} catch (e) { new Notice('Не получилось пройти по именам: ' + e.message, 7000); }
+				walk.disabled = false;
+			});
+		}
 		const graph = button(acts, 'lucide-workflow', 'Граф расследования');
 		graph.addEventListener('click', async () => {
 			if (!boardsReady()) { new Notice('Нужна более новая версия Basalt'); return; }
