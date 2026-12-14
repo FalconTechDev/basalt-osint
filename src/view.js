@@ -7,7 +7,7 @@ const TABS = {
 	ip: [['place', 'Где и чьё', ['geo', 'ptr', 'net', 'routing']], ['surface', 'Порты и соседи', ['ports', 'epss', 'neighbours']], ['rep', 'Репутация', ['bl', 'tor']]],
 	email: [['main', 'Почта и утечки', ['maildomain', 'breaches']], ['who', 'Профили', ['gravatar', 'ghmail']]],
 	user: [['acc', 'Аккаунты', ['accounts', 'byhand']], ['prof', 'Профили', ['ghuser', 'keybase', 'sshkeys']]],
-	crypto: [['wallet', 'Кошелёк', ['wallet', 'account']], ['trace', 'Цепочка денег', []], ['peers', 'С кем переводы', ['peers']], ['ops', 'Операции', ['history']], ['assets', 'Подарки и токены', ['nfts', 'tokens', 'btc']]],
+	crypto: [['wallet', 'Кошелёк', ['wallet', 'account']], ['trace', 'Цепочка денег', []], ['peers', 'С кем переводы', ['peers', 'linked']], ['ops', 'Операции', ['history']], ['assets', 'Подарки и токены', ['nfts', 'tokens', 'btc']]],
 	tx: [['main', 'Операция', ['tx']]],
 	gift: [['gift', 'Подарок', ['gift', 'giftlinks']], ['owner', 'Владелец', ['giftowner']]],
 	phone: [['main', 'Номер', ['phone', 'phonelinks']]],

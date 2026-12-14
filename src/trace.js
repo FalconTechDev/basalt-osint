@@ -133,7 +133,7 @@ class MoneyTrail {
 				child = this.add(f.peer, node.depth + 1, node);
 				child.label = f.name; child.scam = f.scam;
 				child.bound = direction === 'in' ? f.last : f.first;
-				if (f.name && SERVICE_NAME.test(f.name)) child.stop = 'service';
+				if (f.name && isService(f.name)) child.stop = 'service';
 				added.push(child);
 			}
 			if (this.edges.some((e) => e.a === node.id && e.b === id)) continue;
@@ -165,6 +165,11 @@ class MoneyTrail {
 }
 
 const STOP_TEXT = { service: 'помечен как биржа или сервис: дальше деньги смешиваются с чужими', busy: 'очень много контрагентов, похоже на сервис', rest: 'дальше переводов не видно', cut: 'история обрезана: нужных переводов в последней части нет', empty: 'переводов в эту сторону нет' };
+// a personal domain like "usesberbank.ton" only contains the word: it has to stand on its own there
+function isService(name) {
+	if (!/\.(ton|t\.me)$/i.test(name)) return SERVICE_NAME.test(name);
+	return name.replace(/\.(ton|t\.me)$/i, '').split(/[^\p{L}]+/u).some((part) => { const m = SERVICE_NAME.exec(part); return !!m && m[0].length === part.length; });
+}
 const when = (seconds) => (seconds ? new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ') : '—');
 
 // the chain to one wallet as rows, for the note

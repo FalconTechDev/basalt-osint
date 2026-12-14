@@ -165,18 +165,63 @@ function tonMoves(me, events) {
 	}
 	return moves;
 }
+// strangers send fractions of a coin to get their advertisement or their look-alike address into the history
+const DUST = 10000000n;
+const isDust = (m) => m.in && m.type === 'TonTransfer' && m.amount < DUST;
+function withoutDust(moves) {
+	const real = new Set(moves.filter((m) => !isDust(m)).map((m) => m.peer));
+	const kept = moves.filter((m) => !isDust(m) || real.has(m.peer));
+	return { kept, hidden: moves.length - kept.length, senders: new Set(moves.filter((m) => isDust(m) && !real.has(m.peer)).map((m) => m.peer)).size };
+}
+const dustRow = (d) => row('Спам', 'скрыто мелких переводов: ' + d.hidden + ' от ' + d.senders + ' отправителей (меньше 0,01 TON). Не копируйте адреса из них');
+
+// an address that only takes money and passes all of it to one other wallet: how services give each client an address of their own
+function depositOf(address, moves) {
+	const coins = moves.filter((m) => m.type === 'TonTransfer' && !isDust(m));
+	const got = coins.filter((m) => m.in).reduce((n, m) => n + m.amount, 0n);
+	const out = coins.filter((m) => !m.in && m.amount >= 50000000n);
+	const targets = [...new Set(out.map((m) => m.peer))];
+	if (!got || targets.length !== 1) return null;
+	const sent = out.reduce((n, m) => n + m.amount, 0n);
+	if (sent * 10n < got * 9n) return null;
+	const senders = new Map();
+	for (const m of coins) if (m.in && m.amount >= 500000000n && m.peer !== address) { const s = senders.get(m.peer) || { peer: m.peer, name: m.name, sum: 0n }; s.sum += m.amount; senders.set(m.peer, s); }
+	return { address, hot: targets[0], hotName: out[0].name, senders: [...senders.values()] };
+}
+async function tonLinkedRows(ctx, v) {
+	const { me, events } = await tonEvents(ctx, v), self = tonFriendly(me);
+	const paid = tally(withoutDust(tonMoves(me, events)).kept).filter((p) => p.outSum >= 500000000n && !p.scam).sort((a, b) => (b.outSum > a.outSum ? 1 : -1)).slice(0, 6);
+	const rows = [];
+	for (const p of paid) {
+		const account = tonOk(await tonGet('accounts/' + enc(p.peer))), theirs = tonOk(await tonGet('accounts/' + enc(p.peer) + '/events?limit=100')).events || [];
+		// a wallet with a long history is a person or a service of its own, not an address made for one client
+		if (theirs.length >= 100) continue;
+		const d = depositOf(p.peer, tonMoves(account.address, theirs));
+		if (!d) continue;
+		rows.push(row('Депозитный адрес', p.peer + ' · всё пересылает на ' + (d.hotName || d.hot), tonLink(p.peer), 'warn'));
+		for (const s of d.senders.filter((x) => x.peer !== self)) {
+			const r = row('Пополняет тот же адрес', (s.name ? s.name + ' · ' : '') + s.peer + ' · ' + units(s.sum, 9) + ' TON', tonLink(s.peer), 'warn');
+			r.seek = s.peer;
+			rows.push(r);
+		}
+	}
+	if (rows.length) rows.push(row('Что это значит', 'Кошельки, пополняющие один депозитный адрес, скорее всего ведут к одному счёту в сервисе. Это признак, а не доказательство'));
+	return rows;
+}
 async function tonHistoryRows(ctx, v) {
-	const { me, events } = await tonEvents(ctx, v);
-	return tonMoves(me, events).slice(0, 80).map((m) => {
+	const { me, events } = await tonEvents(ctx, v), d = withoutDust(tonMoves(me, events));
+	const rows = d.kept.slice(0, 80).map((m) => {
 		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + short(m.item) : m.type);
 		const r = row(day(m.time), (m.in ? '← получено ' : '→ отправлено ') + what + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.comment ? ' · «' + clip(m.comment, 90) + '»' : ''), tonLink(m.peer), m.scam ? 'warn' : undefined);
 		r.seek = m.peer;
 		return dress(r, { in: m.in, amount: what, who: m.name || m.peer, comment: clip(m.comment, 140) });
 	});
+	return d.hidden ? rows.concat([dustRow(d)]) : rows;
 }
 async function tonPeerRows(ctx, v) {
-	const { me, events } = await tonEvents(ctx, v);
-	return peerRows(tonMoves(me, events), 9, 'TON', tonLink);
+	const { me, events } = await tonEvents(ctx, v), d = withoutDust(tonMoves(me, events));
+	const rows = peerRows(d.kept, 9, 'TON', tonLink);
+	return d.hidden ? rows.concat([dustRow(d)]) : rows;
 }
 
 // ---------------------------------------------------------------- Telegram gifts by their public page
@@ -453,6 +498,7 @@ function walletChecks(coin) {
 		mk('nfts', 'Подарки Telegram и NFT', 'tonapi.io', (v, ctx) => tonNftRows(ctx, v), 'gallery'),
 		mk('peers', 'С кем были переводы', 'по последним 100 событиям, tonapi.io', (v, ctx) => tonPeerRows(ctx, v), 'peers'),
 		mk('history', 'Операции', 'tonapi.io', (v, ctx) => tonHistoryRows(ctx, v), 'timeline'),
+		mk('linked', 'Связанные кошельки', 'общие депозитные адреса, tonapi.io', (v, ctx) => tonLinkedRows(ctx, v)),
 		mk('tokens', 'Токены', 'tonapi.io', (v, ctx) => tonTokenRows(ctx, v), 'tokens'),
 	];
 	if (UTXO[coin]) return [first,

@@ -1547,18 +1547,63 @@ function tonMoves(me, events) {
 	}
 	return moves;
 }
+// strangers send fractions of a coin to get their advertisement or their look-alike address into the history
+const DUST = 10000000n;
+const isDust = (m) => m.in && m.type === 'TonTransfer' && m.amount < DUST;
+function withoutDust(moves) {
+	const real = new Set(moves.filter((m) => !isDust(m)).map((m) => m.peer));
+	const kept = moves.filter((m) => !isDust(m) || real.has(m.peer));
+	return { kept, hidden: moves.length - kept.length, senders: new Set(moves.filter((m) => isDust(m) && !real.has(m.peer)).map((m) => m.peer)).size };
+}
+const dustRow = (d) => row('Спам', 'скрыто мелких переводов: ' + d.hidden + ' от ' + d.senders + ' отправителей (меньше 0,01 TON). Не копируйте адреса из них');
+
+// an address that only takes money and passes all of it to one other wallet: how services give each client an address of their own
+function depositOf(address, moves) {
+	const coins = moves.filter((m) => m.type === 'TonTransfer' && !isDust(m));
+	const got = coins.filter((m) => m.in).reduce((n, m) => n + m.amount, 0n);
+	const out = coins.filter((m) => !m.in && m.amount >= 50000000n);
+	const targets = [...new Set(out.map((m) => m.peer))];
+	if (!got || targets.length !== 1) return null;
+	const sent = out.reduce((n, m) => n + m.amount, 0n);
+	if (sent * 10n < got * 9n) return null;
+	const senders = new Map();
+	for (const m of coins) if (m.in && m.amount >= 500000000n && m.peer !== address) { const s = senders.get(m.peer) || { peer: m.peer, name: m.name, sum: 0n }; s.sum += m.amount; senders.set(m.peer, s); }
+	return { address, hot: targets[0], hotName: out[0].name, senders: [...senders.values()] };
+}
+async function tonLinkedRows(ctx, v) {
+	const { me, events } = await tonEvents(ctx, v), self = tonFriendly(me);
+	const paid = tally(withoutDust(tonMoves(me, events)).kept).filter((p) => p.outSum >= 500000000n && !p.scam).sort((a, b) => (b.outSum > a.outSum ? 1 : -1)).slice(0, 6);
+	const rows = [];
+	for (const p of paid) {
+		const account = tonOk(await tonGet('accounts/' + enc(p.peer))), theirs = tonOk(await tonGet('accounts/' + enc(p.peer) + '/events?limit=100')).events || [];
+		// a wallet with a long history is a person or a service of its own, not an address made for one client
+		if (theirs.length >= 100) continue;
+		const d = depositOf(p.peer, tonMoves(account.address, theirs));
+		if (!d) continue;
+		rows.push(row('Депозитный адрес', p.peer + ' · всё пересылает на ' + (d.hotName || d.hot), tonLink(p.peer), 'warn'));
+		for (const s of d.senders.filter((x) => x.peer !== self)) {
+			const r = row('Пополняет тот же адрес', (s.name ? s.name + ' · ' : '') + s.peer + ' · ' + units(s.sum, 9) + ' TON', tonLink(s.peer), 'warn');
+			r.seek = s.peer;
+			rows.push(r);
+		}
+	}
+	if (rows.length) rows.push(row('Что это значит', 'Кошельки, пополняющие один депозитный адрес, скорее всего ведут к одному счёту в сервисе. Это признак, а не доказательство'));
+	return rows;
+}
 async function tonHistoryRows(ctx, v) {
-	const { me, events } = await tonEvents(ctx, v);
-	return tonMoves(me, events).slice(0, 80).map((m) => {
+	const { me, events } = await tonEvents(ctx, v), d = withoutDust(tonMoves(me, events));
+	const rows = d.kept.slice(0, 80).map((m) => {
 		const what = m.type === 'TonTransfer' ? units(m.amount, 9) + ' TON' : m.jetton || (m.item ? 'NFT ' + short(m.item) : m.type);
 		const r = row(day(m.time), (m.in ? '← получено ' : '→ отправлено ') + what + (m.in ? ' от ' : ' на ') + (m.name || m.peer) + (m.comment ? ' · «' + clip(m.comment, 90) + '»' : ''), tonLink(m.peer), m.scam ? 'warn' : undefined);
 		r.seek = m.peer;
 		return dress(r, { in: m.in, amount: what, who: m.name || m.peer, comment: clip(m.comment, 140) });
 	});
+	return d.hidden ? rows.concat([dustRow(d)]) : rows;
 }
 async function tonPeerRows(ctx, v) {
-	const { me, events } = await tonEvents(ctx, v);
-	return peerRows(tonMoves(me, events), 9, 'TON', tonLink);
+	const { me, events } = await tonEvents(ctx, v), d = withoutDust(tonMoves(me, events));
+	const rows = peerRows(d.kept, 9, 'TON', tonLink);
+	return d.hidden ? rows.concat([dustRow(d)]) : rows;
 }
 
 // ---------------------------------------------------------------- Telegram gifts by their public page
@@ -1835,6 +1880,7 @@ function walletChecks(coin) {
 		mk('nfts', 'Подарки Telegram и NFT', 'tonapi.io', (v, ctx) => tonNftRows(ctx, v), 'gallery'),
 		mk('peers', 'С кем были переводы', 'по последним 100 событиям, tonapi.io', (v, ctx) => tonPeerRows(ctx, v), 'peers'),
 		mk('history', 'Операции', 'tonapi.io', (v, ctx) => tonHistoryRows(ctx, v), 'timeline'),
+		mk('linked', 'Связанные кошельки', 'общие депозитные адреса, tonapi.io', (v, ctx) => tonLinkedRows(ctx, v)),
 		mk('tokens', 'Токены', 'tonapi.io', (v, ctx) => tonTokenRows(ctx, v), 'tokens'),
 	];
 	if (UTXO[coin]) return [first,
@@ -3128,7 +3174,7 @@ class MoneyTrail {
 				child = this.add(f.peer, node.depth + 1, node);
 				child.label = f.name; child.scam = f.scam;
 				child.bound = direction === 'in' ? f.last : f.first;
-				if (f.name && SERVICE_NAME.test(f.name)) child.stop = 'service';
+				if (f.name && isService(f.name)) child.stop = 'service';
 				added.push(child);
 			}
 			if (this.edges.some((e) => e.a === node.id && e.b === id)) continue;
@@ -3160,6 +3206,11 @@ class MoneyTrail {
 }
 
 const STOP_TEXT = { service: 'помечен как биржа или сервис: дальше деньги смешиваются с чужими', busy: 'очень много контрагентов, похоже на сервис', rest: 'дальше переводов не видно', cut: 'история обрезана: нужных переводов в последней части нет', empty: 'переводов в эту сторону нет' };
+// a personal domain like "usesberbank.ton" only contains the word: it has to stand on its own there
+function isService(name) {
+	if (!/\.(ton|t\.me)$/i.test(name)) return SERVICE_NAME.test(name);
+	return name.replace(/\.(ton|t\.me)$/i, '').split(/[^\p{L}]+/u).some((part) => { const m = SERVICE_NAME.exec(part); return !!m && m[0].length === part.length; });
+}
 const when = (seconds) => (seconds ? new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ') : '—');
 
 // the chain to one wallet as rows, for the note
@@ -3397,7 +3448,7 @@ const TABS = {
 	ip: [['place', 'Где и чьё', ['geo', 'ptr', 'net', 'routing']], ['surface', 'Порты и соседи', ['ports', 'epss', 'neighbours']], ['rep', 'Репутация', ['bl', 'tor']]],
 	email: [['main', 'Почта и утечки', ['maildomain', 'breaches']], ['who', 'Профили', ['gravatar', 'ghmail']]],
 	user: [['acc', 'Аккаунты', ['accounts', 'byhand']], ['prof', 'Профили', ['ghuser', 'keybase', 'sshkeys']]],
-	crypto: [['wallet', 'Кошелёк', ['wallet', 'account']], ['trace', 'Цепочка денег', []], ['peers', 'С кем переводы', ['peers']], ['ops', 'Операции', ['history']], ['assets', 'Подарки и токены', ['nfts', 'tokens', 'btc']]],
+	crypto: [['wallet', 'Кошелёк', ['wallet', 'account']], ['trace', 'Цепочка денег', []], ['peers', 'С кем переводы', ['peers', 'linked']], ['ops', 'Операции', ['history']], ['assets', 'Подарки и токены', ['nfts', 'tokens', 'btc']]],
 	tx: [['main', 'Операция', ['tx']]],
 	gift: [['gift', 'Подарок', ['gift', 'giftlinks']], ['owner', 'Владелец', ['giftowner']]],
 	phone: [['main', 'Номер', ['phone', 'phonelinks']]],
@@ -4180,4 +4231,4 @@ class OsintPlugin extends Plugin {
 }
 
 module.exports = OsintPlugin;
-module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, MoneyTrail, flowsOf, assetsOf, chainRows, trailLayout, trailCards, utxoLedger, tonLedger, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, sherlockToData, expandRoles, identifiersOf, organise, peopleCards, cleanRows, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };
+module.exports.core = { detect, coinOf, isLocalIp, reverseName, rdapRows, under, subdomains, queries, exif, report, boardCards, checkSite, SITES, CHECKS, mailVerdict, protection, certRows, secretsIn, ownScripts, listing, phoneRows, keyRows, isDisposable, folderPath, fileName, fetchRaw, PATHS, safeLink, MoneyTrail, flowsOf, assetsOf, chainRows, trailLayout, trailCards, utxoLedger, tonLedger, safeImage, targetsIn, ownerOf, telegramPage, walletNames, chosenChecks, checkList, checksFor, tonFriendly, units, tally, utxoFlows, tonMoves, nftRows, giftPage, giftSlug, graphCards, isService, depositOf, withoutDust, sherlockToData, expandRoles, identifiersOf, organise, peopleCards, cleanRows, lookalikes, servicesIn, keyFor, KEYS, BY_HAND };

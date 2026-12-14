@@ -383,3 +383,15 @@ test('import: records of one section are told apart, a ticket for somebody else 
   assert.ok(maria.rows.some((r) => r[0] === 'Паспорт'));
   assert.ok(d.relations.some((r) => r.label === 'получатель билета'));
 });
+
+test('a domain that only contains "bank" is not a service; dust is hidden; a deposit address is recognised', () => {
+  assert.ok(!core.isService('usesberbank.ton'));
+  assert.ok(core.isService('bank.ton') && core.isService('CryptoBot Wallet'));
+  const move = (peer, inn, amount) => ({ type: 'TonTransfer', peer, in: inn, amount, name: '' });
+  const d = core.withoutDust([move('spam', true, 100000n), move('friend', true, 2000000000n), move('friend', true, 1n)]);
+  assert.equal(d.hidden, 1);
+  assert.equal(d.senders, 1);
+  const dep = core.depositOf('dep', [move('a', true, 40000000000n), move('b', true, 90000000000n), move('hot', false, 129900000000n)]);
+  assert.deepEqual(dep.senders.map((s) => s.peer), ['a', 'b']);
+  assert.equal(core.depositOf('x', [move('a', true, 10000000000n), move('h1', false, 5000000000n), move('h2', false, 4000000000n)]), null);
+});
